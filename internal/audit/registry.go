@@ -283,8 +283,23 @@ func AuditEntries(sourceURL string, entries []RegistryEntry, totalRaw int) Regis
 			if pkgID == "" {
 				pkgID = pkg.Name
 			}
-			if ver == "" || strings.EqualFold(ver, "latest") || ver == "*" || strings.HasPrefix(ver, "^") || strings.HasPrefix(ver, "~") {
-				addFinding(s, "MCP-REG-UNPINNED-001", "MEDIUM", fmt.Sprintf("package %s (%s) uses unpinned version %q", pkgID, reg, ver))
+			switch reg {
+			case "oci":
+				if !strings.Contains(pkgID, "@sha256:") {
+					if strings.HasSuffix(strings.ToLower(pkgID), ":latest") || !strings.Contains(pkgID, ":") {
+						addFinding(s, "MCP-REG-UNPINNED-001", "MEDIUM", fmt.Sprintf("OCI package %s uses floating/untagged reference", pkgID))
+					} else {
+						addFinding(s, "MCP-REG-OCI-MUTABLE-TAG-001", "LOW", fmt.Sprintf("OCI package %s is pinned by mutable tag rather than @sha256 digest", pkgID))
+					}
+				}
+			case "mcpb":
+				if strings.HasPrefix(strings.ToLower(pkgID), "http://") {
+					addFinding(s, "MCP-REG-HTTP-001", "HIGH", fmt.Sprintf("mcpb bundle uses cleartext http:// URL: %s", pkgID))
+				}
+			default:
+				if ver == "" || strings.EqualFold(ver, "latest") || ver == "*" || strings.HasPrefix(ver, "^") || strings.HasPrefix(ver, "~") {
+					addFinding(s, "MCP-REG-UNPINNED-001", "MEDIUM", fmt.Sprintf("package %s (%s) uses unpinned version %q", pkgID, reg, ver))
+				}
 			}
 			for _, ev := range pkg.EnvironmentVariables {
 				if isSensitiveName(ev.Name) && !ev.IsSecret {
