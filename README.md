@@ -37,6 +37,14 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
   --sigma-rules rules/sigma/mcp --ocsf mcp_ocsf.jsonl
 ```
 
+Passively audit official MCP Registry server manifests for transport, supply-chain, and metadata risks (see [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) for the December 2026 350-server snapshot):
+
+```bash
+agenttap audit-registry --limit 350 --format markdown
+```
+
+For securing `velociraptor mcp` during incident response, see [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md).
+
 ## Capabilities
 
 - **MCP Stateless `2026-07-28` Header & JSON Invariants (`internal/mcp2026`):** Enforces `Content-Type: application/json` on POST (blocks `text/plain` CSRF), rejects repeated singleton headers (`Mcp-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`), decodes SEP-2243 `=?base64?...?=` values, and flags duplicate JSON keys to prevent parser-differential bypasses.

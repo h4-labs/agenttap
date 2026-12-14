@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
+          cache: false
       - name: Run Tests
         run: go test -race ./...
       - name: Build Cross-Platform Static Binaries
@@ -27,7 +28,7 @@ jobs:
             ext=""
             if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
             out="dist/agenttap_${GITHUB_REF_NAME}_${GOOS}_${GOARCH}${ext}"
-            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o "$out" ./cmd/agenttap
+            CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w -X main.version=${GITHUB_REF_NAME}" -o "$out" ./cmd/agenttap
           done
           (cd dist && sha256sum * > SHA256SUMS.txt)
       - name: Publish Release

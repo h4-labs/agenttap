@@ -12,13 +12,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/h4-labs/agenttap/internal/audit"
 	"github.com/h4-labs/agenttap/internal/guard"
 	"github.com/h4-labs/agenttap/internal/mcp2026"
 	"github.com/h4-labs/agenttap/internal/proxy"
 	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
-const version = "2.0.0-dev"
+var version = "0.1.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -37,6 +38,8 @@ func main() {
 		os.Exit(runVerify(os.Args[2:]))
 	case "audit-cimd":
 		os.Exit(runAuditCIMD(os.Args[2:]))
+	case "audit-registry":
+		os.Exit(runAuditRegistry(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("agenttap %s\n", version)
 	default:
@@ -55,6 +58,7 @@ Usage:
   agenttap lock [flags] -- <command> [args...]     Pin SHA-256 tool schemas & annotations to a lockfile
   agenttap verify [flags] -- <command> [args...]   Verify live MCP server tools against a lockfile
   agenttap audit-cimd <url> [url...]               Audit CIMD / OAuth metadata URLs offline for SSRF
+  agenttap audit-registry [flags]                  Passively audit official MCP Registry server metadata
   agenttap version                                 Print version`)
 }
 
@@ -162,6 +166,51 @@ func runAuditCIMD(args []string) int {
 	_ = enc.Encode(results)
 	if total > 0 {
 		return 1
+	}
+	return 0
+}
+
+func runAuditRegistry(args []string) int {
+	fs := flag.NewFlagSet("audit-registry", flag.ContinueOnError)
+	registryURL := fs.String("url", audit.DefaultRegistryURL, "MCP Registry v0/servers endpoint URL")
+	limit := fs.Int("limit", 300, "Maximum unique active latest servers to audit")
+	format := fs.String("format", "markdown", "Output format: markdown or json")
+	outJSON := fs.String("json-out", "", "Optional path to write full JSON report")
+	timeout := fs.Duration("timeout", 90*time.Second, "Total fetch timeout")
+
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	entries, totalRaw, err := audit.FetchRegistry(ctx, *registryURL, *limit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap audit-registry: %v\n", err)
+		return 1
+	}
+
+	rep := audit.AuditEntries(*registryURL, entries, totalRaw)
+	if *outJSON != "" {
+		b, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agenttap audit-registry: marshal: %v\n", err)
+			return 1
+		}
+		if err := os.WriteFile(*outJSON, append(b, '\n'), 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "agenttap audit-registry: write %s: %v\n", *outJSON, err)
+			return 1
+		}
+	}
+
+	switch strings.ToLower(*format) {
+	case "json":
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(rep)
+	default:
+		fmt.Print(rep.FormatMarkdown())
 	}
 	return 0
 }
