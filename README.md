@@ -37,13 +37,23 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
   --sigma-rules rules/sigma/mcp --ocsf mcp_ocsf.jsonl
 ```
 
-Passively audit official MCP Registry server manifests for transport, supply-chain, and metadata risks (see [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) for the December 2026 350-server snapshot):
+Passively audit official MCP Registry server manifests for transport, supply-chain, and metadata risks (see [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) for the December 2026 1,174-server snapshot):
 
 ```bash
-agenttap audit-registry --limit 350 --format markdown
+agenttap audit-registry --limit 1500 --format markdown
 ```
 
-For securing `velociraptor mcp` during incident response, see [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md).
+Run deterministic MCP `2026-07-28` and `stdio` security conformance checks and export **SARIF 2.1.0** for CI / GitHub Code Scanning:
+
+```bash
+agenttap conformance --target http://127.0.0.1:8787/mcp --format sarif --out mcp.sarif.json
+agenttap conformance --stdio --format markdown -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
+```
+
+Documentation & measured proof:
+- [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) — Securing `velociraptor mcp` with SHA-256 lockfiles and OCSF telemetry
+- [docs/interop-go-sdk.md](docs/interop-go-sdk.md) — Live `lock`/`verify`/`conformance` verification against official `modelcontextprotocol/go-sdk`
+- [docs/benchmarks.md](docs/benchmarks.md) — Sub-millisecond microbenchmark measurements (`go test -bench`)
 
 ## Capabilities
 
@@ -53,6 +63,7 @@ For securing `velociraptor mcp` during incident response, see [docs/velociraptor
 - **Offline CIMD & OAuth Validation (`internal/mcp2026/oauth_cimd.go`):** Validates HTTPS-only metadata URLs against loopback, private, CGNAT, IMDS, site-local `fec0::/10`, and alternate-base IP encodings, plus strict RFC 9207 (`iss` without normalization) and RFC 8707 (`aud`) checks.
 - **Proxy-Layer `Roots` Confinement & Cross-Agent Protection (`internal/guard`):** Canonicalizes paths (resolving `..`, URL-encoding, and symlinks) against allowed roots and blocks references to credentials and local agent configs/hooks (`.vscode/settings.json`, `.mcp.json`, `.claude/hooks`, `.cursor/hooks.json`, `.clinerules`, `.codex/auth.json`, `.git/hooks`).
 - **Schema & Annotation Pinning + DLP (`internal/guard`):** Canonical SHA-256 pinning across tool `name`, `title`, `description`, `inputSchema`, and `annotations` (`readOnlyHint`, `destructiveHint`, `openWorldHint`), plus structured credential and calibrated high-entropy redaction.
+- **MCP `2026-07-28` & `stdio` Security Conformance + SARIF 2.1.0 (`internal/conformance`):** Probes Streamable HTTP endpoints for DNS rebinding (`Host`), untrusted `Origin`, `text/plain` CSRF, `Mcp-Method` parity, duplicate JSON keys, malformed SEP-2243 headers, deep nesting, and cross-origin redirects; audits `stdio` tools for hidden Unicode, schema structure, and behavioral annotations; exports schema-valid SARIF 2.1.0.
 - **OCSF 1.3 JSONL & Offline Sigma v2 (`internal/telemetry`):** Emits Detection Finding (`class_uid: 2004`) JSONL events ready for SIEMs, Tenzir, or Velociraptor, evaluated inline against open YAML rules in `rules/sigma/mcp/`.
 
 ## Verification

@@ -13,13 +13,14 @@ import (
 	"time"
 
 	"github.com/h4-labs/agenttap/internal/audit"
+	"github.com/h4-labs/agenttap/internal/conformance"
 	"github.com/h4-labs/agenttap/internal/guard"
 	"github.com/h4-labs/agenttap/internal/mcp2026"
 	"github.com/h4-labs/agenttap/internal/proxy"
 	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
-var version = "0.1.0-dev"
+var version = "0.2.0-dev"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -40,6 +41,8 @@ func main() {
 		os.Exit(runAuditCIMD(os.Args[2:]))
 	case "audit-registry":
 		os.Exit(runAuditRegistry(os.Args[2:]))
+	case "conformance":
+		os.Exit(runConformance(os.Args[2:]))
 	case "version", "-v", "--version":
 		fmt.Printf("agenttap %s\n", version)
 	default:
@@ -59,6 +62,7 @@ Usage:
   agenttap verify [flags] -- <command> [args...]   Verify live MCP server tools against a lockfile
   agenttap audit-cimd <url> [url...]               Audit CIMD / OAuth metadata URLs offline for SSRF
   agenttap audit-registry [flags]                  Passively audit official MCP Registry server metadata
+  agenttap conformance [flags] [-- cmd...]         Run MCP 2026-07-28 security conformance & emit SARIF 2.1.0
   agenttap version                                 Print version`)
 }
 
@@ -211,6 +215,86 @@ func runAuditRegistry(args []string) int {
 		_ = enc.Encode(rep)
 	default:
 		fmt.Print(rep.FormatMarkdown())
+	}
+	return 0
+}
+
+func runConformance(args []string) int {
+	fs := flag.NewFlagSet("conformance", flag.ContinueOnError)
+	target := fs.String("target", "", "Target Streamable HTTP / SSE MCP server URL")
+	stdio := fs.Bool("stdio", false, "Audit a local stdio MCP server (command after --)")
+	bearer := fs.String("bearer", "", "Optional OAuth Bearer token for HTTP targets")
+	format := fs.String("format", "markdown", "Output format: markdown, json, or sarif")
+	outPath := fs.String("out", "", "Write conformance output (e.g. SARIF) to file instead of stdout")
+	timeout := fs.Duration("timeout", 20*time.Second, "Probe timeout")
+
+	sep := findDashDash(args)
+	flagArgs := args
+	var cmdArgs []string
+	if sep >= 0 {
+		flagArgs = args[:sep]
+		cmdArgs = args[sep+1:]
+	}
+	if err := fs.Parse(flagArgs); err != nil {
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	var (
+		rep *conformance.Report
+		err error
+	)
+	switch {
+	case *stdio:
+		if len(cmdArgs) == 0 {
+			fmt.Fprintln(os.Stderr, "conformance --stdio requires -- <command> [args...]")
+			return 2
+		}
+		rep, err = conformance.RunStdio(ctx, cmdArgs[0], cmdArgs[1:])
+	case *target != "":
+		rep, err = conformance.RunHTTP(ctx, *target, conformance.HTTPOptions{
+			BearerToken: *bearer,
+			Timeout:     *timeout,
+		})
+	default:
+		fmt.Fprintln(os.Stderr, "conformance requires --target <url> or --stdio -- <command>")
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap conformance: %v\n", err)
+		return 1
+	}
+
+	var rendered []byte
+	switch strings.ToLower(*format) {
+	case "json":
+		rendered, err = json.MarshalIndent(rep, "", "  ")
+		if err == nil {
+			rendered = append(rendered, '\n')
+		}
+	case "sarif":
+		rendered, err = rep.ToSARIF(version)
+	default:
+		rendered = []byte(rep.FormatMarkdown())
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap conformance: render: %v\n", err)
+		return 1
+	}
+
+	if *outPath != "" {
+		if err := os.WriteFile(*outPath, rendered, 0644); err != nil {
+			fmt.Fprintf(os.Stderr, "agenttap conformance: write %s: %v\n", *outPath, err)
+			return 1
+		}
+	} else {
+		_, _ = os.Stdout.Write(rendered)
+	}
+
+	if rep.Failed > 0 {
+		return 1
 	}
 	return 0
 }

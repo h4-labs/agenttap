@@ -165,11 +165,50 @@ func ValidateStreamableRequest(req *http.Request, body []byte) []Violation {
 		}
 	}
 
-	// Validate Mcp-Param-* headers against the last "arguments" member (closes repeated-arguments differential).
-	if bodyMethod == "tools/call" && hasAnyParamHeader(req.Header) {
-		out = append(out, validateParamHeaders(req.Header, top["params"])...)
+	// Validate Mcp-Param-* syntax on all stateless requests and body parity on tools/call.
+	if hasAnyParamHeader(req.Header) {
+		out = append(out, validateParamHeaderSyntax(req.Header)...)
+		if bodyMethod == "tools/call" {
+			out = append(out, validateParamHeaders(req.Header, top["params"])...)
+		}
 	}
 
+	return out
+}
+
+func validateParamHeaderSyntax(h http.Header) []Violation {
+	var out []Violation
+	for key, vals := range h {
+		if !strings.HasPrefix(strings.ToLower(key), strings.ToLower(HeaderParamPrefix)) {
+			continue
+		}
+		if len(vals) > 1 {
+			out = append(out, Violation{
+				RuleID:   "MCP-2026-HDR-001",
+				Severity: "CRITICAL",
+				Title:    "Repeated Mcp-Param Header",
+				Detail:   fmt.Sprintf("header %s must not be repeated", key),
+			})
+			continue
+		}
+		if !isHeaderSafe(vals[0]) {
+			out = append(out, Violation{
+				RuleID:   "MCP-2026-HDR-007",
+				Severity: "CRITICAL",
+				Title:    "Unsafe Characters in Mcp-Param Header",
+				Detail:   fmt.Sprintf("header %s contains non-ASCII or control bytes outside =?base64?...?=", key),
+			})
+			continue
+		}
+		if _, ok := DecodeHeaderValue(vals[0]); !ok {
+			out = append(out, Violation{
+				RuleID:   "MCP-2026-HDR-005",
+				Severity: "CRITICAL",
+				Title:    "Invalid Base64 Encoding in Mcp-Param Header",
+				Detail:   fmt.Sprintf("header %s has invalid base64 payload", key),
+			})
+		}
+	}
 	return out
 }
 

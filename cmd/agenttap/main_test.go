@@ -63,3 +63,12 @@ func TestHelpers_FindDashDashAndSplitCSV(t *testing.T) {
 		t.Fatalf("unexpected splitCSV result: %v", parts)
 	}
 }
+
+func TestRunConformance_MissingArgs(t *testing.T) {
+	if rc := runConformance(nil); rc != 2 {
+		t.Fatalf("expected rc=2 for missing args, got %d", rc)
+	}
+	if rc := runConformance([]string{"--stdio"}); rc != 2 {
+		t.Fatalf("expected rc=2 for --stdio without -- cmd, got %d", rc)
+	}
+}

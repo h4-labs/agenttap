@@ -183,16 +183,25 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			Bytes:           len(body),
 		}
 
-		if msg, err := jsonrpc.ParseMessage(body, jsonrpc.FramingNDJSON); err == nil {
-			if msg.Method != "" {
-				ctx.Method = msg.Method
-			}
-			ctx.RequestID = msg.IDString()
-			if msg.Method == "tools/call" {
-				ctx.EventType = "mcp.tool_call"
-				ctx.ToolName = extractToolName(msg.Params)
-				ctx.ArgumentsRaw = string(msg.Params)
-				violations = append(violations, hp.Cfg.Roots.InspectToolArgs(ctx.ToolName, msg.Params)...)
+		if len(bytes.TrimSpace(body)) > 0 {
+			if msg, err := jsonrpc.ParseMessage(body, jsonrpc.FramingNDJSON); err != nil {
+				violations = append(violations, mcp2026.Violation{
+					RuleID:   "MCP-JSON-001",
+					Severity: "HIGH",
+					Title:    "Malformed or Overly Nested JSON-RPC Payload",
+					Detail:   err.Error(),
+				})
+			} else {
+				if msg.Method != "" {
+					ctx.Method = msg.Method
+				}
+				ctx.RequestID = msg.IDString()
+				if msg.Method == "tools/call" {
+					ctx.EventType = "mcp.tool_call"
+					ctx.ToolName = extractToolName(msg.Params)
+					ctx.ArgumentsRaw = string(msg.Params)
+					violations = append(violations, hp.Cfg.Roots.InspectToolArgs(ctx.ToolName, msg.Params)...)
+				}
 			}
 		}
 
