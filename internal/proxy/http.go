@@ -31,6 +31,8 @@ type Config struct {
 	Elicitation       mcp2026.ElicitationPolicy
 	Sigma             *telemetry.SigmaEngine
 	OCSF              *telemetry.OCSFWriter
+	LockfilePins      map[string]string
+	StrictLock        bool
 	OnEvent           func(telemetry.OCSFEvent)
 }
 
@@ -58,10 +60,18 @@ func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid target URL %q", targetURL)
 	}
+	pin := guard.NewSchemaPin()
+	if len(cfg.LockfilePins) > 0 {
+		if cfg.StrictLock {
+			pin.SeedStrict(cfg.LockfilePins)
+		} else {
+			pin.Seed(cfg.LockfilePins)
+		}
+	}
 	return &HTTPProxy{
 		Target: u,
 		Cfg:    cfg,
-		Pin:    guard.NewSchemaPin(),
+		Pin:    pin,
 	}, nil
 }
 

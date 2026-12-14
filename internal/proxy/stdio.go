@@ -24,9 +24,17 @@ type StdioProxy struct {
 }
 
 func NewStdioProxy(cfg Config) *StdioProxy {
+	pin := guard.NewSchemaPin()
+	if len(cfg.LockfilePins) > 0 {
+		if cfg.StrictLock {
+			pin.SeedStrict(cfg.LockfilePins)
+		} else {
+			pin.Seed(cfg.LockfilePins)
+		}
+	}
 	return &StdioProxy{
 		Cfg: cfg,
-		Pin: guard.NewSchemaPin(),
+		Pin: pin,
 	}
 }
 

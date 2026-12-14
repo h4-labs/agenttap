@@ -31,6 +31,10 @@ func main() {
 		os.Exit(runWrap(os.Args[2:]))
 	case "proxy":
 		os.Exit(runProxy(os.Args[2:]))
+	case "lock":
+		os.Exit(runLock(os.Args[2:]))
+	case "verify":
+		os.Exit(runVerify(os.Args[2:]))
 	case "audit-cimd":
 		os.Exit(runAuditCIMD(os.Args[2:]))
 	case "version", "-v", "--version":
@@ -46,10 +50,12 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `agenttap — Stateless MCP (2026-07-28) runtime security proxy, CIMD auditor, and OCSF/Sigma sensor
 
 Usage:
-  agenttap wrap [flags] -- <command> [args...]   Wrap a local stdio MCP server
-  agenttap proxy [flags]                         Reverse-proxy a Streamable HTTP / SSE MCP server
-  agenttap audit-cimd <url> [url...]             Audit CIMD / OAuth metadata URLs offline for SSRF
-  agenttap version                               Print version`)
+  agenttap wrap [flags] -- <command> [args...]     Wrap a local stdio MCP server
+  agenttap proxy [flags]                           Reverse-proxy a Streamable HTTP / SSE MCP server
+  agenttap lock [flags] -- <command> [args...]     Pin SHA-256 tool schemas & annotations to a lockfile
+  agenttap verify [flags] -- <command> [args...]   Verify live MCP server tools against a lockfile
+  agenttap audit-cimd <url> [url...]               Audit CIMD / OAuth metadata URLs offline for SSRF
+  agenttap version                                 Print version`)
 }
 
 func runWrap(args []string) int {
@@ -59,14 +65,9 @@ func runWrap(args []string) int {
 	roots := fs.String("roots", "", "Comma-separated allowed filesystem root directories")
 	sigmaDir := fs.String("sigma-rules", "", "Directory of Sigma v2 YAML rules for MCP events")
 	ocsfPath := fs.String("ocsf", "", "Write OCSF 1.3 JSONL telemetry to this file")
+	lockfile := fs.String("lockfile", "", "Path to schema lockfile for strict runtime tool pinning")
 
-	sep := -1
-	for i, a := range args {
-		if a == "--" {
-			sep = i
-			break
-		}
-	}
+	sep := findDashDash(args)
 	if sep < 0 || sep+1 >= len(args) {
 		fmt.Fprintln(os.Stderr, "wrap requires -- <command> [args...]")
 		return 2
@@ -75,7 +76,7 @@ func runWrap(args []string) int {
 		return 2
 	}
 
-	cfg, closer, err := buildProxyConfig(*enforce, *redact, *roots, "", "", *sigmaDir, *ocsfPath)
+	cfg, closer, err := buildProxyConfig(*enforce, *redact, *roots, "", "", *sigmaDir, *ocsfPath, *lockfile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agenttap: %v\n", err)
 		return 1
@@ -104,6 +105,7 @@ func runProxy(args []string) int {
 	allowedOrigins := fs.String("allowed-origins", "", "Comma-separated allowed Origin headers (default: loopback only)")
 	sigmaDir := fs.String("sigma-rules", "", "Directory of Sigma v2 YAML rules for MCP events")
 	ocsfPath := fs.String("ocsf", "", "Write OCSF 1.3 JSONL telemetry to this file")
+	lockfile := fs.String("lockfile", "", "Path to schema lockfile for strict runtime tool pinning")
 
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -113,7 +115,7 @@ func runProxy(args []string) int {
 		return 2
 	}
 
-	cfg, closer, err := buildProxyConfig(*enforce, *redact, *roots, *allowedHosts, *allowedOrigins, *sigmaDir, *ocsfPath)
+	cfg, closer, err := buildProxyConfig(*enforce, *redact, *roots, *allowedHosts, *allowedOrigins, *sigmaDir, *ocsfPath, *lockfile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "agenttap: %v\n", err)
 		return 1
@@ -164,7 +166,105 @@ func runAuditCIMD(args []string) int {
 	return 0
 }
 
-func buildProxyConfig(enforce, redact bool, rootsCSV, hostsCSV, originsCSV, sigmaDir, ocsfPath string) (proxy.Config, func(), error) {
+func runLock(args []string) int {
+	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
+	outPath := fs.String("out", "agenttap.lock.json", "Output lockfile path")
+	timeout := fs.Duration("timeout", 15*time.Second, "Handshake and tools/list timeout")
+
+	sep := findDashDash(args)
+	if sep < 0 || sep+1 >= len(args) {
+		fmt.Fprintln(os.Stderr, "lock requires -- <command> [args...]")
+		return 2
+	}
+	if err := fs.Parse(args[:sep]); err != nil {
+		return 2
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	cmdName := args[sep+1]
+	cmdArgs := args[sep+2:]
+	tools, protoVer, err := proxy.ProbeStdioTools(ctx, cmdName, cmdArgs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap lock: %v\n", err)
+		return 1
+	}
+
+	serverLabel := strings.Join(args[sep+1:], " ")
+	lf := guard.NewSchemaLockfile(serverLabel, protoVer, tools)
+	if err := guard.SaveLockfile(*outPath, lf); err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap lock: write %s: %v\n", *outPath, err)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "pinned %d tools to %s (protocol=%s)\n", len(lf.Tools), *outPath, protoVer)
+	return 0
+}
+
+func runVerify(args []string) int {
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	lockPath := fs.String("lockfile", "agenttap.lock.json", "Path to schema lockfile")
+	timeout := fs.Duration("timeout", 15*time.Second, "Handshake and tools/list timeout")
+
+	sep := findDashDash(args)
+	if sep < 0 || sep+1 >= len(args) {
+		fmt.Fprintln(os.Stderr, "verify requires -- <command> [args...]")
+		return 2
+	}
+	if err := fs.Parse(args[:sep]); err != nil {
+		return 2
+	}
+
+	lf, err := guard.LoadLockfile(*lockPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap verify: %v\n", err)
+		return 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
+	defer cancel()
+
+	tools, protoVer, err := proxy.ProbeStdioTools(ctx, args[sep+1], args[sep+2:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agenttap verify: %v\n", err)
+		return 1
+	}
+
+	violations := guard.VerifyTools(lf.Tools, tools)
+	report := struct {
+		Lockfile        string              `json:"lockfile"`
+		ProtocolVersion string              `json:"protocolVersion,omitempty"`
+		LockedTools     int                 `json:"lockedTools"`
+		LiveTools       int                 `json:"liveTools"`
+		Verified        bool                `json:"verified"`
+		Violations      []mcp2026.Violation `json:"violations"`
+	}{
+		Lockfile:        *lockPath,
+		ProtocolVersion: protoVer,
+		LockedTools:     len(lf.Tools),
+		LiveTools:       len(tools),
+		Verified:        len(violations) == 0,
+		Violations:      violations,
+	}
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(report)
+	if len(violations) > 0 {
+		return 1
+	}
+	return 0
+}
+
+func findDashDash(args []string) int {
+	for i, a := range args {
+		if a == "--" {
+			return i
+		}
+	}
+	return -1
+}
+
+func buildProxyConfig(enforce, redact bool, rootsCSV, hostsCSV, originsCSV, sigmaDir, ocsfPath, lockfilePath string) (proxy.Config, func(), error) {
 	cfg := proxy.DefaultConfig()
 	cfg.Enforce = enforce
 	cfg.RedactSecrets = redact
@@ -183,6 +283,14 @@ func buildProxyConfig(enforce, redact bool, rootsCSV, hostsCSV, originsCSV, sigm
 			return cfg, func() {}, fmt.Errorf("load sigma rules: %w", err)
 		}
 		cfg.Sigma = eng
+	}
+	if lockfilePath != "" {
+		lf, err := guard.LoadLockfile(lockfilePath)
+		if err != nil {
+			return cfg, func() {}, fmt.Errorf("load lockfile: %w", err)
+		}
+		cfg.LockfilePins = lf.Tools
+		cfg.StrictLock = true
 	}
 
 	var closeFn = func() {}

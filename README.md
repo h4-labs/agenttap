@@ -16,10 +16,17 @@ Audit a CIMD / OAuth metadata URL offline against SSRF (including decimal, hex, 
 agenttap audit-cimd https://mcp.example.org/.well-known/client.json https://2852039166/latest/meta-data/
 ```
 
-Wrap any local `stdio` MCP server (including `@modelcontextprotocol/server-filesystem` or `velociraptor mcp`) in audit mode with OCSF telemetry and Sigma rules:
+Pin tool schemas and behavioral annotations to a deterministic SHA-256 lockfile and verify against drift in CI:
 
 ```bash
-agenttap wrap --roots /path/to/workspace --sigma-rules rules/sigma/mcp --ocsf mcp_ocsf.jsonl -- \
+agenttap lock --out agenttap.lock.json -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
+agenttap verify --lockfile agenttap.lock.json -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
+```
+
+Wrap any local `stdio` MCP server (including `@modelcontextprotocol/server-filesystem` or `velociraptor mcp`) with strict lockfile pinning, OCSF telemetry, and Sigma rules:
+
+```bash
+agenttap wrap --lockfile agenttap.lock.json --roots /path/to/workspace --sigma-rules rules/sigma/mcp --ocsf mcp_ocsf.jsonl -- \
   npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
 ```
 

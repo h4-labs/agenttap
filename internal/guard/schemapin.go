@@ -24,6 +24,7 @@ type ToolDef struct {
 type SchemaPin struct {
 	mu     sync.Mutex
 	hashes map[string]string
+	strict bool
 }
 
 func NewSchemaPin() *SchemaPin {
@@ -71,6 +72,19 @@ func (sp *SchemaPin) Seed(pins map[string]string) {
 	}
 }
 
+// SeedStrict pre-loads trusted digests from a lockfile and rejects any unpinned tool
+// introduced at runtime (MCP-LOCKFILE-002).
+func (sp *SchemaPin) SeedStrict(pins map[string]string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.strict = true
+	for k, v := range pins {
+		if k != "" && v != "" {
+			sp.hashes[k] = v
+		}
+	}
+}
+
 // Snapshot returns a copy of all pinned SHA-256 digests.
 func (sp *SchemaPin) Snapshot() map[string]string {
 	sp.mu.Lock()
@@ -104,9 +118,16 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 					RuleID:   "MCP-RUGPULL-001",
 					Severity: "CRITICAL",
 					Title:    "Tool Schema or Annotation Drift (Rug Pull)",
-					Detail:   fmt.Sprintf("tool %q changed digest mid-session (prev=%s.. now=%s..)", t.Name, prev[:12], digest[:12]),
+					Detail:   fmt.Sprintf("tool %q changed digest mid-session (prev=%s.. now=%s..)", t.Name, shortHash(prev), shortHash(digest)),
 				})
 			}
+		} else if sp.strict {
+			out = append(out, mcp2026.Violation{
+				RuleID:   "MCP-LOCKFILE-002",
+				Severity: "HIGH",
+				Title:    "Unpinned Tool Exposed by MCP Server",
+				Detail:   fmt.Sprintf("tool %q is not present in schema lockfile (digest=%s..)", t.Name, shortHash(digest)),
+			})
 		} else {
 			sp.hashes[t.Name] = digest
 		}
