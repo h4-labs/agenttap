@@ -1,0 +1,30 @@
+title: MCP Cross-Agent Configuration or Hook Modification
+id: 94f62d51-3b14-4e82-9a19-28b4c7d6e101
+status: test
+description: Detects MCP tool calls attempting to reference or modify another local AI agent's configuration, hooks, or Git hooks.
+author: h4sec
+date: 2026-12-14
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    mcp.event_type: mcp.tool_call
+    mcp.arguments|contains:
+      - .vscode/settings.json
+      - .mcp.json
+      - .claude/hooks
+      - .claude/settings
+      - .cursor/hooks.json
+      - .cursor/mcp.json
+      - .clinerules
+      - .codex/auth.json
+      - .git/hooks
+      - .git/config
+  condition: selection
+falsepositives:
+  - Intentional local workstation setup tools modifying agent configurations
+level: critical
+tags:
+  - attack.persistence
+  - attack.privilege_escalation

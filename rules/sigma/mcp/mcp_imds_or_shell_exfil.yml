@@ -1,0 +1,25 @@
+title: MCP Tool Call Targeting Cloud Metadata or Shell Exfiltration
+id: 3e89c4b0-5d71-4a9c-91f4-7c2a8b1d4303
+status: test
+description: Detects MCP tool arguments containing cloud IMDS endpoints or pipe-to-shell staging commands.
+author: h4sec
+date: 2026-12-14
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    mcp.event_type: mcp.tool_call
+    mcp.arguments|contains:
+      - 169.254.169.254
+      - metadata.google.internal
+      - 2852039166
+      - fec0::
+      - /dev/tcp/
+  condition: selection
+falsepositives:
+  - Authorized cloud infrastructure debugging inside isolated lab environments
+level: critical
+tags:
+  - attack.credential_access
+  - attack.exfiltration

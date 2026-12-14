@@ -1,0 +1,19 @@
+title: MCP Server-Initiated Sampling Request
+id: 6d4e21a8-8c35-4b11-a402-9f113e5b8202
+status: test
+description: Detects server-initiated sampling/createMessage requests targeting the host LLM session.
+author: h4sec
+date: 2026-12-14
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    mcp.event_type: mcp.sampling
+    mcp.direction: server->client
+  condition: selection
+falsepositives:
+  - Trusted local MCP servers explicitly authorized for host LLM sampling
+level: high
+tags:
+  - attack.execution
