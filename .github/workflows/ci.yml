@@ -24,3 +24,48 @@ jobs:
           go test -fuzz=FuzzAuditCIMDURL -fuzztime=5s ./internal/mcp2026
       - name: Build Static Binary
         run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/agenttap ./cmd/agenttap
+
+  action-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write clean stdio MCP fixture
+        run: |
+          cat <<'EOF' > "${{ runner.temp }}/clean_mcp.py"
+          import json, sys
+          for line in sys.stdin:
+              line = line.strip()
+              if not line:
+                  continue
+              msg = json.loads(line)
+              if "id" not in msg:
+                  continue
+              m = msg.get("method", "")
+              if m == "initialize":
+                  res = {"protocolVersion": "2026-07-28", "serverInfo": {"name": "smoke", "version": "1.0.0"}, "capabilities": {"tools": {}}}
+              elif m == "tools/list":
+                  res = {"tools": [{"name": "ping_tool", "description": "Smoke check.", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}]}
+              else:
+                  res = {}
+              sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": res}) + "\n")
+              sys.stdout.flush()
+          EOF
+      - name: Run local composite action
+        id: audit
+        uses: ./
+        with:
+          stdio-command: python3 ${{ runner.temp }}/clean_mcp.py
+          format: sarif
+          output-file: smoke.sarif
+          fail-on-error: "true"
+      - name: Validate emitted SARIF 2.1.0
+        run: |
+          python3 - <<'PY'
+          import json
+          with open("smoke.sarif", "r", encoding="utf-8") as f:
+              sarif = json.load(f)
+          assert sarif["version"] == "2.1.0", sarif
+          assert len(sarif["runs"]) == 1, sarif
+          assert len(sarif["runs"][0]["results"]) == 0, sarif["runs"][0]["results"]
+          print("SARIF 2.1.0 verified clean: 0 findings")
+          PY

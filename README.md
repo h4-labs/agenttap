@@ -50,6 +50,21 @@ agenttap conformance --target http://127.0.0.1:8787/mcp --format sarif --out mcp
 agenttap conformance --stdio --format markdown -- npx -y @modelcontextprotocol/server-filesystem /path/to/workspace
 ```
 
+### GitHub Actions / Code Scanning (SARIF 2.1.0)
+
+```yaml
+- uses: h4-labs/agenttap@v0.2.1
+  with:
+    stdio-command: "npx -y @modelcontextprotocol/server-filesystem ./workspace"
+    format: sarif
+    output-file: agenttap.sarif
+    fail-on-error: "false"
+
+- uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: agenttap.sarif
+```
+
 Documentation & measured proof:
 - [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) — Securing `velociraptor mcp` with SHA-256 lockfiles and OCSF telemetry
 - [docs/interop-go-sdk.md](docs/interop-go-sdk.md) — Live `lock`/`verify`/`conformance` verification against official `modelcontextprotocol/go-sdk`

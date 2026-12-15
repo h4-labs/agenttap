@@ -1,0 +1,109 @@
+name: agenttap MCP Conformance
+description: Run deterministic MCP 2026-07-28 and stdio security conformance checks and emit SARIF 2.1.0 for GitHub Code Scanning.
+author: h4-labs
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  target:
+    description: Streamable HTTP / SSE MCP server URL to probe (mutually exclusive with stdio-command).
+    required: false
+    default: ""
+  stdio-command:
+    description: Local stdio MCP server command to audit (mutually exclusive with target).
+    required: false
+    default: ""
+  bearer-token:
+    description: Optional OAuth Bearer token for HTTP targets.
+    required: false
+    default: ""
+  format:
+    description: Output format (sarif, markdown, or json).
+    required: false
+    default: "sarif"
+  output-file:
+    description: File path to write conformance report output.
+    required: false
+    default: "agenttap-conformance.sarif"
+  fail-on-error:
+    description: Fail the workflow step when any FAIL check is detected (true/false).
+    required: false
+    default: "true"
+  go-version:
+    description: Go toolchain version used to build agenttap from source.
+    required: false
+    default: "1.24"
+
+outputs:
+  output-file:
+    description: Path to the generated conformance report file.
+    value: ${{ steps.run-conformance.outputs.output-file }}
+  exit-code:
+    description: Raw exit code returned by agenttap conformance (0 on pass, 1 on FAIL findings).
+    value: ${{ steps.run-conformance.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Setup Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false
+
+    - name: Build agenttap binary
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        RUNNER_TEMP: ${{ runner.temp }}
+      run: |
+        cd "$ACTION_PATH"
+        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/agenttap" ./cmd/agenttap
+
+    - name: Run MCP conformance audit
+      id: run-conformance
+      shell: bash
+      env:
+        AGENTTAP_BIN: ${{ runner.temp }}/agenttap
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_STDIO_CMD: ${{ inputs.stdio-command }}
+        INPUT_BEARER: ${{ inputs.bearer-token }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_OUT: ${{ inputs.output-file }}
+        INPUT_FAIL: ${{ inputs.fail-on-error }}
+      run: |
+        set +e
+        if [ -n "$INPUT_TARGET" ] && [ -n "$INPUT_STDIO_CMD" ]; then
+          echo "Error: provide either 'target' or 'stdio-command', not both." >&2
+          exit 2
+        fi
+        if [ -z "$INPUT_TARGET" ] && [ -z "$INPUT_STDIO_CMD" ]; then
+          echo "Error: one of 'target' or 'stdio-command' must be set." >&2
+          exit 2
+        fi
+
+        args=(conformance --format "$INPUT_FORMAT" --out "$INPUT_OUT")
+        if [ -n "$INPUT_TARGET" ]; then
+          args+=(--target "$INPUT_TARGET")
+          if [ -n "$INPUT_BEARER" ]; then
+            args+=(--bearer "$INPUT_BEARER")
+          fi
+          "$AGENTTAP_BIN" "${args[@]}"
+          rc=$?
+        else
+          args+=(--stdio --)
+          read -r -a cmd_parts <<< "$INPUT_STDIO_CMD"
+          "$AGENTTAP_BIN" "${args[@]}" "${cmd_parts[@]}"
+          rc=$?
+        fi
+
+        echo "output-file=$INPUT_OUT" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$rc" >> "$GITHUB_OUTPUT"
+
+        if [ "$rc" -ne 0 ] && [ "$INPUT_FAIL" = "true" ]; then
+          exit "$rc"
+        fi
+        if [ "$rc" -eq 2 ]; then
+          exit 2
+        fi
