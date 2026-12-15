@@ -1,19 +1,35 @@
-name: agenttap MCP Conformance
-description: Run deterministic MCP 2026-07-28 and stdio security conformance checks and emit SARIF 2.1.0 for GitHub Code Scanning.
+name: agenttap MCP Security
+description: Run deterministic MCP 2026-07-28, OAuth 2.1, stdio conformance, or local fleet/skill audits and emit SARIF 2.1.0 for GitHub Code Scanning.
 author: h4-labs
 branding:
   icon: shield
   color: green
 
 inputs:
+  mode:
+    description: Audit mode ("conformance" or "scan").
+    required: false
+    default: "conformance"
   target:
-    description: Streamable HTTP / SSE MCP server URL to probe (mutually exclusive with stdio-command).
+    description: Streamable HTTP / SSE MCP server URL to probe (conformance mode).
     required: false
     default: ""
   stdio-command:
-    description: Local stdio MCP server command to audit (mutually exclusive with target).
+    description: Local stdio MCP server command to audit (conformance mode; shell-style quoting supported).
     required: false
     default: ""
+  scan-path:
+    description: Workspace root directory to scan (scan mode).
+    required: false
+    default: "."
+  fail-on:
+    description: Severity threshold for scan mode (critical, high, medium, low, none).
+    required: false
+    default: "high"
+  oauth:
+    description: Run live OAuth 2.1 / RFC 9728 / RFC 8414 / PKCE S256 conformance probes against target (true/false).
+    required: false
+    default: "false"
   bearer-token:
     description: Optional OAuth Bearer token for HTTP targets.
     required: false
@@ -23,79 +39,146 @@ inputs:
     required: false
     default: "sarif"
   output-file:
-    description: File path to write conformance report output.
+    description: File path to write report output.
     required: false
     default: "agenttap-conformance.sarif"
   fail-on-error:
-    description: Fail the workflow step when any FAIL check is detected (true/false).
+    description: Fail the workflow step when findings fail the gate (true/false).
     required: false
     default: "true"
   go-version:
-    description: Go toolchain version used to build agenttap from source.
+    description: Go toolchain version used when building agenttap from source fallback.
     required: false
     default: "1.24"
 
 outputs:
   output-file:
-    description: Path to the generated conformance report file.
-    value: ${{ steps.run-conformance.outputs.output-file }}
+    description: Path to the generated report file.
+    value: ${{ steps.run-audit.outputs.output-file }}
   exit-code:
-    description: Raw exit code returned by agenttap conformance (0 on pass, 1 on FAIL findings).
-    value: ${{ steps.run-conformance.outputs.exit-code }}
+    description: Raw exit code returned by agenttap.
+    value: ${{ steps.run-audit.outputs.exit-code }}
 
 runs:
   using: composite
   steps:
-    - name: Setup Go
+    - name: Resolve agenttap binary (verified release or source build)
+      id: resolve-bin
+      shell: bash
+      env:
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_PATH: ${{ github.action_path }}
+        RUNNER_TEMP: ${{ runner.temp }}
+        RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+        BIN_PATH="$RUNNER_TEMP/agenttap"
+        BUILT="false"
+
+        case "$RUNNER_OS" in
+          Linux) GOOS="linux" ;;
+          macOS) GOOS="darwin" ;;
+          Windows) GOOS="windows" ;;
+          *) GOOS="" ;;
+        esac
+        case "$RUNNER_ARCH" in
+          X64) GOARCH="amd64" ;;
+          ARM64) GOARCH="arm64" ;;
+          *) GOARCH="" ;;
+        esac
+
+        if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "$GOOS" ] && [ -n "$GOARCH" ]; then
+          ext=""
+          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          asset="agenttap_${ACTION_REF}_${GOOS}_${GOARCH}${ext}"
+          base_url="https://github.com/h4-labs/agenttap/releases/download/${ACTION_REF}"
+          if curl -fsSL "${base_url}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt" && \
+             curl -fsSL "${base_url}/${asset}" -o "$RUNNER_TEMP/${asset}"; then
+            expected_sha=$(awk -v f="$asset" '$2 == f {print $1}' "$RUNNER_TEMP/SHA256SUMS.txt")
+            if [ -n "$expected_sha" ]; then
+              actual_sha=$(sha256sum "$RUNNER_TEMP/${asset}" | awk '{print $1}')
+              if [ "$expected_sha" = "$actual_sha" ]; then
+                mv "$RUNNER_TEMP/${asset}" "$BIN_PATH"
+                chmod +x "$BIN_PATH"
+                BUILT="true"
+              fi
+            fi
+          fi
+        fi
+
+        echo "bin=$BIN_PATH" >> "$GITHUB_OUTPUT"
+        echo "downloaded=$BUILT" >> "$GITHUB_OUTPUT"
+
+    - name: Setup Go (source fallback)
+      if: steps.resolve-bin.outputs.downloaded != 'true'
       uses: actions/setup-go@v5
       with:
         go-version: ${{ inputs.go-version }}
         cache: false
 
-    - name: Build agenttap binary
+    - name: Build agenttap from source
+      if: steps.resolve-bin.outputs.downloaded != 'true'
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-        RUNNER_TEMP: ${{ runner.temp }}
+        BIN_PATH: ${{ steps.resolve-bin.outputs.bin }}
       run: |
         cd "$ACTION_PATH"
-        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/agenttap" ./cmd/agenttap
+        CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$BIN_PATH" ./cmd/agenttap
 
-    - name: Run MCP conformance audit
-      id: run-conformance
+    - name: Run agenttap audit
+      id: run-audit
       shell: bash
       env:
-        AGENTTAP_BIN: ${{ runner.temp }}/agenttap
+        AGENTTAP_BIN: ${{ steps.resolve-bin.outputs.bin }}
+        INPUT_MODE: ${{ inputs.mode }}
         INPUT_TARGET: ${{ inputs.target }}
         INPUT_STDIO_CMD: ${{ inputs.stdio-command }}
+        INPUT_SCAN_PATH: ${{ inputs.scan-path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_OAUTH: ${{ inputs.oauth }}
         INPUT_BEARER: ${{ inputs.bearer-token }}
         INPUT_FORMAT: ${{ inputs.format }}
         INPUT_OUT: ${{ inputs.output-file }}
         INPUT_FAIL: ${{ inputs.fail-on-error }}
       run: |
         set +e
-        if [ -n "$INPUT_TARGET" ] && [ -n "$INPUT_STDIO_CMD" ]; then
-          echo "Error: provide either 'target' or 'stdio-command', not both." >&2
-          exit 2
-        fi
-        if [ -z "$INPUT_TARGET" ] && [ -z "$INPUT_STDIO_CMD" ]; then
-          echo "Error: one of 'target' or 'stdio-command' must be set." >&2
-          exit 2
-        fi
-
-        args=(conformance --format "$INPUT_FORMAT" --out "$INPUT_OUT")
-        if [ -n "$INPUT_TARGET" ]; then
-          args+=(--target "$INPUT_TARGET")
-          if [ -n "$INPUT_BEARER" ]; then
-            args+=(--bearer "$INPUT_BEARER")
-          fi
-          "$AGENTTAP_BIN" "${args[@]}"
+        rc=0
+        if [ "$INPUT_MODE" = "scan" ]; then
+          "$AGENTTAP_BIN" scan --no-home --path "$INPUT_SCAN_PATH" --format "$INPUT_FORMAT" --out "$INPUT_OUT" --fail-on "$INPUT_FAIL_ON"
           rc=$?
         else
-          args+=(--stdio --)
-          read -r -a cmd_parts <<< "$INPUT_STDIO_CMD"
-          "$AGENTTAP_BIN" "${args[@]}" "${cmd_parts[@]}"
-          rc=$?
+          if [ -n "$INPUT_TARGET" ] && [ -n "$INPUT_STDIO_CMD" ]; then
+            echo "Error: provide either 'target' or 'stdio-command', not both." >&2
+            exit 2
+          fi
+          if [ -z "$INPUT_TARGET" ] && [ -z "$INPUT_STDIO_CMD" ]; then
+            echo "Error: one of 'target' or 'stdio-command' must be set in conformance mode." >&2
+            exit 2
+          fi
+
+          args=(conformance --format "$INPUT_FORMAT" --out "$INPUT_OUT")
+          if [ -n "$INPUT_TARGET" ]; then
+            args+=(--target "$INPUT_TARGET")
+            if [ "$INPUT_OAUTH" = "true" ]; then
+              args+=(--oauth)
+            fi
+            if [ -n "$INPUT_BEARER" ]; then
+              args+=(--bearer "$INPUT_BEARER")
+            fi
+            "$AGENTTAP_BIN" "${args[@]}"
+            rc=$?
+          else
+            args+=(--stdio --)
+            if command -v python3 >/dev/null 2>&1; then
+              mapfile -d '' -t cmd_parts < <(python3 -c 'import os,shlex,sys; [sys.stdout.buffer.write(p.encode()+b"\0") for p in shlex.split(os.environ["INPUT_STDIO_CMD"])]')
+            else
+              read -r -a cmd_parts <<< "$INPUT_STDIO_CMD"
+            fi
+            "$AGENTTAP_BIN" "${args[@]}" "${cmd_parts[@]}"
+            rc=$?
+          fi
         fi
 
         echo "output-file=$INPUT_OUT" >> "$GITHUB_OUTPUT"

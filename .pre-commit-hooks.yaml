@@ -1,0 +1,7 @@
+- id: agenttap-scan
+  name: agenttap MCP & Skill Fleet Audit
+  description: Fast offline check for plaintext credentials, shell injection, unpinned npx/uvx, hidden Unicode, and OWASP AST10 skill risks in MCP configs and instructions.
+  entry: agenttap scan --no-home --path . --fail-on high
+  language: golang
+  pass_filenames: false
+  files: (\.mcp\.json|mcp_config\.json|\.claude/.*|\.cursor/.*|\.vscode/mcp\.json|\.codex/config\.toml|SKILL\.md|AGENTS\.md|CLAUDE\.md)$
