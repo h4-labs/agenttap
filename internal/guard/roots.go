@@ -95,7 +95,7 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 			}
 		}
 
-		if len(rp.AllowedRoots) > 0 && looksLikeFilesystemPath(norm) {
+		if len(rp.AllowedRoots) > 0 && rp.shouldCheckRootBoundary(norm) {
 			if escaped, resolved := rp.escapesAllowedRoots(norm); escaped {
 				addOnce(mcp2026.Violation{
 					RuleID:   "MCP-ROOT-002",
@@ -134,13 +134,22 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 	return out
 }
 
-// CanonicalizePathString URL-unescapes, normalizes backslashes, and collapses .. segments.
+// CanonicalizePathString URL-unescapes, expands leading ~/, normalizes backslashes, and collapses .. segments.
 func CanonicalizePathString(s string) string {
 	decoded := s
 	if u, err := url.PathUnescape(s); err == nil && u != "" {
 		decoded = u
 	}
 	slashed := strings.ReplaceAll(decoded, `\`, `/`)
+	if strings.HasPrefix(slashed, "~/") || slashed == "~" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if slashed == "~" {
+				slashed = filepath.ToSlash(home)
+			} else {
+				slashed = filepath.ToSlash(home) + slashed[1:]
+			}
+		}
+	}
 	if strings.HasPrefix(strings.ToLower(slashed), "file://") {
 		if u, err := url.Parse(slashed); err == nil && u.Path != "" {
 			slashed = u.Path
@@ -152,14 +161,37 @@ func CanonicalizePathString(s string) string {
 	return decoded
 }
 
+func (rp RootsPolicy) shouldCheckRootBoundary(norm string) bool {
+	if norm == "" || looksLikeURL(norm) {
+		return false
+	}
+	if looksLikeFilesystemPath(norm) {
+		return true
+	}
+	// Catch relative subpath traversals like "evil_symlink/etc/passwd" or "subdir/../out".
+	if strings.Contains(norm, "/") {
+		return true
+	}
+	// Check if a bare relative filename exists as a symlink inside an allowed root.
+	if rp.ResolveSymlinks {
+		for _, root := range rp.AllowedRoots {
+			cand := filepath.Join(filepath.FromSlash(root), filepath.FromSlash(norm))
+			if info, err := os.Lstat(cand); err == nil && info.Mode()&os.ModeSymlink != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func looksLikeFilesystemPath(s string) bool {
 	if s == "" || looksLikeURL(s) {
 		return false
 	}
-	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || strings.HasPrefix(s, "~/") {
+	if strings.HasPrefix(s, "/") || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") || s == ".." || strings.HasPrefix(s, "~/") {
 		return true
 	}
-	if len(s) >= 3 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' && s[2] == '/' {
+	if len(s) >= 2 && ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) && s[1] == ':' {
 		return true
 	}
 	return false
@@ -171,17 +203,18 @@ func looksLikeURL(s string) bool {
 }
 
 func (rp RootsPolicy) escapesAllowedRoots(candidate string) (bool, string) {
-	absCand := candidate
-	if a, err := filepath.Abs(filepath.FromSlash(candidate)); err == nil {
-		absCand = a
-	}
-	if rp.ResolveSymlinks {
-		if resolved, err := evalExistingSymlinks(absCand); err == nil {
-			absCand = resolved
-		}
-	}
-	absCand = filepath.Clean(absCand)
+	nativeCand := filepath.FromSlash(candidate)
 
+	// Reject Windows drive-relative paths (e.g. "C:secret") and explicit parent traversals.
+	if len(nativeCand) >= 2 && nativeCand[1] == ':' && !filepath.IsAbs(nativeCand) {
+		return true, nativeCand
+	}
+	cleanedRel := filepath.Clean(nativeCand)
+	if !filepath.IsAbs(nativeCand) && (cleanedRel == ".." || strings.HasPrefix(cleanedRel, ".."+string(filepath.Separator))) {
+		return true, nativeCand
+	}
+
+	resolvedRoots := make([]string, 0, len(rp.AllowedRoots))
 	for _, root := range rp.AllowedRoots {
 		absRoot := root
 		if a, err := filepath.Abs(filepath.FromSlash(root)); err == nil {
@@ -192,13 +225,60 @@ func (rp RootsPolicy) escapesAllowedRoots(candidate string) (bool, string) {
 				absRoot = resolved
 			}
 		}
-		absRoot = filepath.Clean(absRoot)
-		rel, err := filepath.Rel(absRoot, absCand)
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return false, absCand
+		resolvedRoots = append(resolvedRoots, filepath.Clean(absRoot))
+	}
+
+	inAnyRoot := func(absCand string) bool {
+		cleanCand := filepath.Clean(absCand)
+		for _, absRoot := range resolvedRoots {
+			rel, err := filepath.Rel(absRoot, cleanCand)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if filepath.IsAbs(nativeCand) {
+		absCand := nativeCand
+		if rp.ResolveSymlinks {
+			if resolved, err := evalExistingSymlinks(absCand); err == nil {
+				absCand = resolved
+			}
+		}
+		absCand = filepath.Clean(absCand)
+		return !inAnyRoot(absCand), absCand
+	}
+
+	// Relative subpath: evaluate relative to every allowed root (catching workspace symlinks regardless of proxy CWD),
+	// AND also check proxy CWD if a local symlink of that name exists outside allowed roots.
+	firstResolved := cleanedRel
+	for i, absRoot := range resolvedRoots {
+		joined := filepath.Join(absRoot, nativeCand)
+		resolved := joined
+		if rp.ResolveSymlinks {
+			if r, err := evalExistingSymlinks(joined); err == nil {
+				resolved = r
+			}
+		}
+		resolved = filepath.Clean(resolved)
+		if i == 0 {
+			firstResolved = resolved
+		}
+		if !inAnyRoot(resolved) {
+			return true, resolved
 		}
 	}
-	return true, absCand
+	if rp.ResolveSymlinks {
+		if cwdAbs, err := filepath.Abs(nativeCand); err == nil {
+			if info, lerr := os.Lstat(cwdAbs); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+				if r, rerr := evalExistingSymlinks(cwdAbs); rerr == nil && !inAnyRoot(r) {
+					return true, r
+				}
+			}
+		}
+	}
+	return false, firstResolved
 }
 
 // evalExistingSymlinks resolves symlinks even when the leaf path does not yet exist

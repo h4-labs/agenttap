@@ -453,6 +453,14 @@ func (e *SigmaEngine) ObserveEvent(ev OCSFEvent) []SigmaMatch {
 			val = fields[r.Correlation.Field]
 		}
 		kept = append(kept, corrSample{ts: tsMs, val: val})
+		if len(e.window) >= 4096 {
+			for k := range e.window {
+				delete(e.window, k)
+				if len(e.window) < 3584 {
+					break
+				}
+			}
+		}
 		e.window[winKey] = kept
 
 		count := len(kept)

@@ -86,27 +86,38 @@ type Finding struct {
 	Detail     string `json:"detail"`
 }
 
-// RegistryReport summarizes an empirical passive audit of MCP Registry metadata.
-type RegistryReport struct {
-	GeneratedAt          string         `json:"generatedAt"`
-	SourceURL            string         `json:"sourceUrl"`
-	TotalEntriesScanned  int            `json:"totalEntriesScanned"`
-	UniqueLatestServers  int            `json:"uniqueLatestServers"`
-	ServersWithRemotes   int            `json:"serversWithRemotes"`
-	ServersWithPackages  int            `json:"serversWithPackages"`
-	RemoteTransportCount map[string]int `json:"remoteTransportCount"`
-	PackageRegistryCount map[string]int `json:"packageRegistryCount"`
-	RuleCounts           map[string]int `json:"ruleCounts"`
-	Findings             []Finding      `json:"findings"`
+// ServerSummary preserves repository and transport metadata for downstream research and CVE triage.
+type ServerSummary struct {
+	Name          string   `json:"name"`
+	Version       string   `json:"version,omitempty"`
+	RepositoryURL string   `json:"repositoryUrl,omitempty"`
+	Remotes       []string `json:"remotes,omitempty"`
+	Packages      []string `json:"packages,omitempty"`
 }
 
-// FetchRegistry fetches up to maxLatest unique latest active servers from the official MCP Registry API.
+// RegistryReport summarizes an empirical passive audit of MCP Registry metadata.
+type RegistryReport struct {
+	GeneratedAt          string          `json:"generatedAt"`
+	SourceURL            string          `json:"sourceUrl"`
+	TotalEntriesScanned  int             `json:"totalEntriesScanned"`
+	UniqueLatestServers  int             `json:"uniqueLatestServers"`
+	ServersWithRemotes   int             `json:"serversWithRemotes"`
+	ServersWithPackages  int             `json:"serversWithPackages"`
+	RemoteTransportCount map[string]int  `json:"remoteTransportCount"`
+	PackageRegistryCount map[string]int  `json:"packageRegistryCount"`
+	RuleCounts           map[string]int  `json:"ruleCounts"`
+	Servers              []ServerSummary `json:"servers,omitempty"`
+	Findings             []Finding       `json:"findings"`
+}
+
+// FetchRegistry fetches up to maxLatest unique latest active servers from the official MCP Registry API
+// (passing version=latest and paginating past all pages cleanly; maxLatest <= 0 fetches all pages up to 1000).
 func FetchRegistry(ctx context.Context, baseURL string, maxLatest int) ([]RegistryEntry, int, error) {
 	if baseURL == "" {
 		baseURL = DefaultRegistryURL
 	}
 	if maxLatest <= 0 {
-		maxLatest = 250
+		maxLatest = 50000
 	}
 	client := &http.Client{Timeout: 20 * time.Second}
 
@@ -115,13 +126,16 @@ func FetchRegistry(ctx context.Context, baseURL string, maxLatest int) ([]Regist
 	cursor := ""
 	totalRaw := 0
 
-	for page := 0; page < 40 && len(latest) < maxLatest; page++ {
+	for page := 0; page < 1000 && len(latest) < maxLatest; page++ {
 		u, err := url.Parse(baseURL)
 		if err != nil {
 			return nil, totalRaw, fmt.Errorf("invalid registry URL: %w", err)
 		}
 		q := u.Query()
 		q.Set("limit", "100")
+		if q.Get("version") == "" {
+			q.Set("version", "latest")
+		}
 		if cursor != "" {
 			q.Set("cursor", cursor)
 		}
@@ -218,6 +232,29 @@ func AuditEntries(sourceURL string, entries []RegistryEntry, totalRaw int) Regis
 
 	for _, e := range entries {
 		s := e.Server
+		sum := ServerSummary{
+			Name:    s.Name,
+			Version: s.Version,
+		}
+		if s.Repository != nil {
+			sum.RepositoryURL = strings.TrimSpace(s.Repository.URL)
+		}
+		for _, rem := range s.Remotes {
+			if rem.URL != "" {
+				sum.Remotes = append(sum.Remotes, rem.Type+":"+rem.URL)
+			}
+		}
+		for _, pk := range s.Packages {
+			id := pk.Identifier
+			if id == "" {
+				id = pk.Name
+			}
+			if id != "" {
+				sum.Packages = append(sum.Packages, id)
+			}
+		}
+		rep.Servers = append(rep.Servers, sum)
+
 		if len(s.Remotes) > 0 {
 			rep.ServersWithRemotes++
 		}

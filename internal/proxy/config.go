@@ -36,6 +36,7 @@ type Config struct {
 	ExpectedIssuer       string
 	ExpectedAudience     string
 	RequireBearer        bool
+	JWTVerify            mcp2026.JWTVerifyConfig
 	StateHandleProtector *mcp2026.StateHandleProtector
 	BridgeMode           string
 	AgentName            string
@@ -130,6 +131,14 @@ func (rl *rateLimiter) allow(key string) bool {
 		}
 	}
 	kept = append(kept, now)
+	if len(rl.hits) >= 4096 {
+		for k := range rl.hits {
+			delete(rl.hits, k)
+			if len(rl.hits) < 3584 {
+				break
+			}
+		}
+	}
 	rl.hits[key] = kept
 	return len(kept) <= rl.limit
 }
@@ -197,18 +206,53 @@ func inspectToolCallContext(
 var protectedStateFields = []string{"requestState", "stateHandle", "taskId"}
 
 // verifyIncomingStateHandles checks and unwraps HMAC-sealed requestState/stateHandle/taskId
-// fields in client->server JSON-RPC params when StateHandleProtector is enabled.
+// fields across a single JSON-RPC object or batch array when StateHandleProtector is enabled.
 func verifyIncomingStateHandles(raw []byte, protector *mcp2026.StateHandleProtector, issuer, subject string) ([]byte, []mcp2026.Violation) {
 	if protector == nil || len(raw) == 0 {
 		return raw, nil
 	}
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		var docs []map[string]any
+		if err := json.Unmarshal(raw, &docs); err != nil {
+			return raw, nil
+		}
+		var allV []mcp2026.Violation
+		anyChanged := false
+		for _, doc := range docs {
+			ch, vs := unwrapStateDoc(doc, protector, issuer, subject)
+			allV = append(allV, vs...)
+			if ch {
+				anyChanged = true
+			}
+		}
+		if !anyChanged {
+			return raw, allV
+		}
+		if b, err := json.Marshal(docs); err == nil {
+			return b, allV
+		}
+		return raw, allV
+	}
+
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return raw, nil
 	}
+	changed, out := unwrapStateDoc(doc, protector, issuer, subject)
+	if !changed {
+		return raw, out
+	}
+	if b, err := json.Marshal(doc); err == nil {
+		return b, out
+	}
+	return raw, out
+}
+
+func unwrapStateDoc(doc map[string]any, protector *mcp2026.StateHandleProtector, issuer, subject string) (bool, []mcp2026.Violation) {
 	params, ok := doc["params"].(map[string]any)
 	if !ok {
-		return raw, nil
+		return false, nil
 	}
 	var out []mcp2026.Violation
 	changed := false
@@ -230,41 +274,60 @@ func verifyIncomingStateHandles(raw []byte, protector *mcp2026.StateHandleProtec
 			changed = true
 		}
 	}
-	if !changed {
-		return raw, out
-	}
-	if b, err := json.Marshal(doc); err == nil {
-		return b, out
-	}
-	return raw, out
+	return changed, out
 }
 
-// sealOutgoingStateHandles binds requestState/stateHandle/taskId fields in server->client
-// JSON-RPC payloads with HMAC-SHA256 bound to (issuer, subject).
+// sealOutgoingStateHandles binds requestState/stateHandle/taskId fields across single objects
+// or JSON-RPC batch arrays with HMAC-SHA256 bound to (issuer, subject).
 func sealOutgoingStateHandles(raw []byte, protector *mcp2026.StateHandleProtector, issuer, subject string) []byte {
 	if protector == nil || len(raw) == 0 {
 		return raw
 	}
+	sealDoc := func(doc map[string]any) bool {
+		changed := false
+		sealInMap := func(m map[string]any) {
+			for _, key := range protectedStateFields {
+				if val, ok := m[key].(string); ok && strings.TrimSpace(val) != "" && !strings.HasPrefix(val, "v1.") {
+					m[key] = protector.Seal(issuer, subject, val)
+					changed = true
+				}
+			}
+		}
+		if params, ok := doc["params"].(map[string]any); ok {
+			sealInMap(params)
+		}
+		if result, ok := doc["result"].(map[string]any); ok {
+			sealInMap(result)
+		}
+		return changed
+	}
+
+	trimmed := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(trimmed, "[") {
+		var docs []map[string]any
+		if err := json.Unmarshal(raw, &docs); err != nil {
+			return raw
+		}
+		anyChanged := false
+		for _, doc := range docs {
+			if sealDoc(doc) {
+				anyChanged = true
+			}
+		}
+		if !anyChanged {
+			return raw
+		}
+		if b, err := json.Marshal(docs); err == nil {
+			return b
+		}
+		return raw
+	}
+
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return raw
 	}
-	changed := false
-	sealInMap := func(m map[string]any) {
-		for _, key := range protectedStateFields {
-			if val, ok := m[key].(string); ok && strings.TrimSpace(val) != "" && !strings.HasPrefix(val, "v1.") {
-				m[key] = protector.Seal(issuer, subject, val)
-				changed = true
-			}
-		}
-	}
-	if params, ok := doc["params"].(map[string]any); ok {
-		sealInMap(params)
-	}
-	if result, ok := doc["result"].(map[string]any); ok {
-		sealInMap(result)
-	}
-	if !changed {
+	if !sealDoc(doc) {
 		return raw
 	}
 	if b, err := json.Marshal(doc); err == nil {

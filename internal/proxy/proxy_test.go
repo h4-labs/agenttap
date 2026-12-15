@@ -393,7 +393,7 @@ func TestHTTPProxy_MultilineSSE_OAuth_StateHandle_Bridge_OOM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	jwtHdr := "eyJhbGciOiJub25lIn0"
+	jwtHdr := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
 	jwtPay := "eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLm9yZyIsInN1YiI6InVzZXItMSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUub3JnIn0"
 	validAuth := "Bearer " + jwtHdr + "." + jwtPay + ".sig"
 

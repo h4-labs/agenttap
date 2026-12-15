@@ -127,6 +127,15 @@ func (tt *TaintTracker) InspectToolCall(sessionID, toolName, requestID string, m
 	// 2. Check if this tool introduces untrusted external data into session context.
 	if srcReason, isSrc := tt.classifySource(toolName, meta); isSrc {
 		if st == nil {
+			// Bound tracked sessions to prevent unbounded memory growth under rotating session IDs.
+			if len(tt.sessions) >= 4096 {
+				for k := range tt.sessions {
+					delete(tt.sessions, k)
+					if len(tt.sessions) < 3584 {
+						break
+					}
+				}
+			}
 			st = &sessionTaint{}
 			tt.sessions[sid] = st
 		}

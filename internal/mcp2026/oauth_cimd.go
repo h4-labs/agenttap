@@ -1,13 +1,22 @@
 package mcp2026
 
 import (
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/hmac"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // AuditCIMDURL validates an MCP Client ID Metadata Document (CIMD, SEP-991) or
@@ -176,15 +185,29 @@ type JWTClaims struct {
 	Issuer    string
 	Subject   string
 	Audiences []string
+	Verified  bool
+}
+
+// JWTVerifyConfig configures pure-Go HS256 / RS256 / ES256 JWT signature and lifetime checks.
+type JWTVerifyConfig struct {
+	HMACSecret   []byte
+	PublicKeyPEM []byte
 }
 
 // InspectBearerHeader validates Bearer authorization header framing and extracts JWT claims
-// when present, enforcing strict RFC 9207 (iss) and RFC 8707 (aud) when expected values are configured.
+// without signature verification unless JWTVerifyConfig is supplied via InspectBearerHeaderVerified.
 func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, requireBearer bool) (JWTClaims, []Violation) {
+	return InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience, requireBearer, JWTVerifyConfig{})
+}
+
+// InspectBearerHeaderVerified enforces Bearer presence, optional HS256/RS256/ES256 signature verification,
+// exp/nbf time checks, and strict RFC 9207 (iss) / RFC 8707 (aud) binding.
+func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience string, requireBearer bool, verifyCfg JWTVerifyConfig) (JWTClaims, []Violation) {
 	var claims JWTClaims
 	hdr := strings.TrimSpace(authHeader)
+	sigRequired := len(verifyCfg.HMACSecret) > 0 || len(verifyCfg.PublicKeyPEM) > 0
 	if hdr == "" {
-		if requireBearer || expectedIssuer != "" || expectedAudience != "" {
+		if requireBearer || sigRequired || expectedIssuer != "" || expectedAudience != "" {
 			return claims, []Violation{{
 				RuleID:   "MCP-OAUTH-003",
 				Severity: "CRITICAL",
@@ -213,6 +236,46 @@ func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, re
 	}
 	parts := strings.Split(tok, ".")
 	if len(parts) == 3 {
+		rawHdr, err := base64.RawURLEncoding.DecodeString(parts[0])
+		if err != nil {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-004",
+				Severity: "HIGH",
+				Title:    "Malformed JWT Header",
+				Detail:   err.Error(),
+			}}
+		}
+		var jwtHdr struct {
+			Alg string `json:"alg"`
+		}
+		if err := json.Unmarshal(rawHdr, &jwtHdr); err != nil {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-004",
+				Severity: "HIGH",
+				Title:    "Malformed JWT Header JSON",
+				Detail:   err.Error(),
+			}}
+		}
+		if strings.EqualFold(jwtHdr.Alg, "none") {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-005",
+				Severity: "CRITICAL",
+				Title:    "Unsecured JWT alg=none Rejected",
+				Detail:   "unsigned alg=none JWT tokens are prohibited",
+			}}
+		}
+		if sigRequired {
+			if verr := verifyJWTSignature(parts[0]+"."+parts[1], parts[2], jwtHdr.Alg, verifyCfg); verr != nil {
+				return claims, []Violation{{
+					RuleID:   "MCP-OAUTH-005",
+					Severity: "CRITICAL",
+					Title:    "JWT Cryptographic Signature Verification Failed",
+					Detail:   verr.Error(),
+				}}
+			}
+			claims.Verified = true
+		}
+
 		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
 		if err != nil {
 			return claims, []Violation{{
@@ -226,6 +289,8 @@ func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, re
 			Iss string `json:"iss"`
 			Sub string `json:"sub"`
 			Aud any    `json:"aud"`
+			Exp *int64 `json:"exp"`
+			Nbf *int64 `json:"nbf"`
 		}
 		if err := json.Unmarshal(rawPayload, &body); err != nil {
 			return claims, []Violation{{
@@ -235,6 +300,25 @@ func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, re
 				Detail:   err.Error(),
 			}}
 		}
+		now := time.Now().Unix()
+		const skewSec = 30
+		if body.Exp != nil && now > *body.Exp+skewSec {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-005",
+				Severity: "CRITICAL",
+				Title:    "Expired OAuth JWT Token",
+				Detail:   fmt.Sprintf("token exp=%d expired relative to now=%d", *body.Exp, now),
+			}}
+		}
+		if body.Nbf != nil && now+skewSec < *body.Nbf {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-005",
+				Severity: "CRITICAL",
+				Title:    "JWT Token Not Yet Valid (nbf)",
+				Detail:   fmt.Sprintf("token nbf=%d precedes current time %d", *body.Nbf, now),
+			}}
+		}
+
 		claims.Issuer = body.Iss
 		claims.Subject = body.Sub
 		switch v := body.Aud.(type) {
@@ -249,12 +333,12 @@ func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, re
 				}
 			}
 		}
-	} else if expectedIssuer != "" || expectedAudience != "" {
+	} else if expectedIssuer != "" || expectedAudience != "" || sigRequired {
 		return claims, []Violation{{
 			RuleID:   "MCP-OAUTH-004",
 			Severity: "CRITICAL",
-			Title:    "Opaque Bearer Token Cannot Satisfy RFC 9207/8707 Claim Policy",
-			Detail:   "expected issuer/audience verification requires JWT claims",
+			Title:    "Opaque Bearer Token Cannot Satisfy JWT Verification Policy",
+			Detail:   "expected issuer/audience/signature verification requires a 3-segment JWT",
 		}}
 	}
 
@@ -262,6 +346,74 @@ func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, re
 		return claims, validateExpectedIssuerAudience(expectedIssuer, claims.Issuer, expectedAudience, claims.Audiences)
 	}
 	return claims, nil
+}
+
+func verifyJWTSignature(signingInput, b64Sig, alg string, cfg JWTVerifyConfig) error {
+	sig, err := base64.RawURLEncoding.DecodeString(b64Sig)
+	if err != nil {
+		return fmt.Errorf("decode signature: %w", err)
+	}
+	sum := sha256.Sum256([]byte(signingInput))
+
+	switch alg {
+	case "HS256":
+		if len(cfg.HMACSecret) == 0 {
+			return fmt.Errorf("JWT alg HS256 rejected: HMAC secret not configured")
+		}
+		mac := hmac.New(sha256.New, cfg.HMACSecret)
+		mac.Write([]byte(signingInput))
+		if !hmac.Equal(sig, mac.Sum(nil)) {
+			return fmt.Errorf("invalid HS256 signature")
+		}
+		return nil
+	case "RS256":
+		pub, err := parsePublicKey(cfg.PublicKeyPEM)
+		if err != nil {
+			return err
+		}
+		rsaPub, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return fmt.Errorf("configured public key is not RSA for RS256")
+		}
+		return rsa.VerifyPKCS1v15(rsaPub, crypto.SHA256, sum[:], sig)
+	case "ES256":
+		pub, err := parsePublicKey(cfg.PublicKeyPEM)
+		if err != nil {
+			return err
+		}
+		ecPub, ok := pub.(*ecdsa.PublicKey)
+		if !ok {
+			return fmt.Errorf("configured public key is not ECDSA for ES256")
+		}
+		if len(sig) != 64 {
+			return fmt.Errorf("invalid ES256 signature length %d", len(sig))
+		}
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		if !ecdsa.Verify(ecPub, sum[:], r, s) {
+			return fmt.Errorf("invalid ES256 signature")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported JWT signature algorithm %q", alg)
+	}
+}
+
+func parsePublicKey(pemBytes []byte) (any, error) {
+	if len(pemBytes) == 0 {
+		return nil, fmt.Errorf("public key PEM not configured")
+	}
+	block, _ := pem.Decode(pemBytes)
+	if block == nil {
+		return nil, fmt.Errorf("invalid PEM public key")
+	}
+	if pub, err := x509.ParsePKIXPublicKey(block.Bytes); err == nil {
+		return pub, nil
+	}
+	if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+		return cert.PublicKey, nil
+	}
+	return nil, fmt.Errorf("unsupported public key format")
 }
 
 func validateExpectedIssuerAudience(expectedIssuer, tokenIssuer, expectedAudience string, tokenAudiences []string) []Violation {

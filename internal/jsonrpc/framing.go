@@ -93,6 +93,43 @@ func ParseMessage(raw []byte, framing Framing) (*Message, error) {
 	return &m, nil
 }
 
+// ParseBatchOrMessage validates size and nesting depth, then parses either a single JSON-RPC 2.0
+// object or a JSON-RPC 2.0 batch array `[...]` into individual Message elements.
+func ParseBatchOrMessage(raw []byte, framing Framing) ([]*Message, bool, error) {
+	if len(raw) > MaxMessageBytes {
+		return nil, false, ErrMessageTooLarge
+	}
+	if err := CheckMaxDepth(raw, DefaultMaxDepth); err != nil {
+		return nil, false, err
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, false, errors.New("jsonrpc: empty payload")
+	}
+	if trimmed[0] == '[' {
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return nil, true, err
+		}
+		out := make([]*Message, 0, len(items))
+		for _, item := range items {
+			var m Message
+			if err := json.Unmarshal(item, &m); err != nil {
+				return nil, true, err
+			}
+			m.Raw = append([]byte(nil), item...)
+			m.Framing = framing
+			out = append(out, &m)
+		}
+		return out, true, nil
+	}
+	m, err := ParseMessage(trimmed, framing)
+	if err != nil {
+		return nil, false, err
+	}
+	return []*Message{m}, false, nil
+}
+
 // ReadFrame reads the next JSON-RPC message from r, supporting both NDJSON and Content-Length framing.
 func ReadFrame(br *bufio.Reader) ([]byte, Framing, error) {
 	for {

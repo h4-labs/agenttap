@@ -153,18 +153,28 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		}
 	}
 
-	if msg, err := jsonrpc.ParseMessage(raw, fr); err == nil {
-		idRaw = msg.ID
-		ctx.RequestID = msg.IDString()
-		ctx.Method = msg.Method
-		ctx.TraceParent = mcp2026.ExtractTraceParent(nil, msg.Params)
-		if msg.Method == "tools/call" {
-			ctx.EventType = "mcp.tool_call"
-			ctx.ToolName = extractToolName(msg.Params)
-			ctx.ArgumentsRaw = string(msg.Params)
-			violations = append(violations, inspectToolCallContext(sp.Cfg, sp.Pin, sp.Taint, sp.RL, &ctx, msg.Params)...)
-		} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
-			ctx.TargetURI = extractTargetURI(msg.Params)
+	if msgs, _, err := jsonrpc.ParseBatchOrMessage(raw, fr); err == nil {
+		for _, msg := range msgs {
+			if len(idRaw) == 0 {
+				idRaw = msg.ID
+			}
+			if ctx.RequestID == "" {
+				ctx.RequestID = msg.IDString()
+			}
+			if msg.Method != "" {
+				ctx.Method = msg.Method
+			}
+			if tp := mcp2026.ExtractTraceParent(nil, msg.Params); tp != "" {
+				ctx.TraceParent = tp
+			}
+			if msg.Method == "tools/call" {
+				ctx.EventType = "mcp.tool_call"
+				ctx.ToolName = extractToolName(msg.Params)
+				ctx.ArgumentsRaw = string(msg.Params)
+				violations = append(violations, inspectToolCallContext(sp.Cfg, sp.Pin, sp.Taint, sp.RL, &ctx, msg.Params)...)
+			} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
+				ctx.TargetURI = extractTargetURI(msg.Params)
+			}
 		}
 	} else {
 		violations = append(violations, mcp2026.Violation{
@@ -205,30 +215,45 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 	var idRaw json.RawMessage
 	translatedFrom := ""
 
-	if msg, err := jsonrpc.ParseMessage(raw, fr); err == nil {
-		idRaw = msg.ID
-		ctx.RequestID = msg.IDString()
-		if ctx.RequestID != "" {
-			sp.mu.Lock()
-			translatedFrom = sp.translatedIDs[ctx.RequestID]
-			delete(sp.translatedIDs, ctx.RequestID)
-			sp.mu.Unlock()
-		}
-		if msg.IsRequest() {
-			ctx.Method = msg.Method
-			switch msg.Method {
-			case "sampling/createMessage":
-				ctx.EventType = "mcp.sampling"
-			case "elicitation/create":
-				ctx.EventType = "mcp.elicitation"
+	if msgs, _, err := jsonrpc.ParseBatchOrMessage(raw, fr); err != nil {
+		violations = append(violations, mcp2026.Violation{
+			RuleID:   "MCP-JSON-001",
+			Severity: "HIGH",
+			Title:    "Malformed or Overly Nested Stdio Server Frame",
+			Detail:   err.Error(),
+		})
+	} else {
+		for _, msg := range msgs {
+			if len(idRaw) == 0 {
+				idRaw = msg.ID
 			}
-			violations = append(violations, mcp2026.InspectServerInitiatedRequest(
-				"", msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
-			)...)
-		}
-		if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
-			pinV, _ := sp.Pin.InspectToolsList(msg.Result)
-			violations = append(violations, pinV...)
+			if ctx.RequestID == "" {
+				ctx.RequestID = msg.IDString()
+			}
+			if ctx.RequestID != "" {
+				sp.mu.Lock()
+				if tf := sp.translatedIDs[ctx.RequestID]; tf != "" {
+					translatedFrom = tf
+					delete(sp.translatedIDs, ctx.RequestID)
+				}
+				sp.mu.Unlock()
+			}
+			if msg.IsRequest() {
+				ctx.Method = msg.Method
+				switch msg.Method {
+				case "sampling/createMessage":
+					ctx.EventType = "mcp.sampling"
+				case "elicitation/create":
+					ctx.EventType = "mcp.elicitation"
+				}
+				violations = append(violations, mcp2026.InspectServerInitiatedRequest(
+					"", msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
+				)...)
+			}
+			if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
+				pinV, _ := sp.Pin.InspectToolsList(msg.Result)
+				violations = append(violations, pinV...)
+			}
 		}
 	}
 
@@ -243,9 +268,6 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		raw = redacted
 	}
 
-	if sp.Cfg.Enforce && len(violations) > 0 {
-		ctx.Blocked = true
-	}
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, idRaw
@@ -258,6 +280,9 @@ func (sp *StdioProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Vi
 	var matches []telemetry.SigmaMatch
 	if sp.Cfg.Sigma != nil {
 		matches = sp.Cfg.Sigma.ObserveEvent(draft)
+	}
+	if sp.Cfg.Enforce && (len(violations) > 0 || len(matches) > 0) {
+		ctx.Blocked = true
 	}
 	ev := telemetry.NewOCSFEvent(ctx, violations, matches)
 	_ = sp.Cfg.OCSF.Write(ev)

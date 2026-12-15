@@ -25,7 +25,7 @@ import (
 	"github.com/h4-labs/agenttap/rules"
 )
 
-var version = "0.5.0-dev"
+var version = "0.6.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -104,6 +104,8 @@ type proxyFlags struct {
 	expectedIssuer      string
 	expectedAudience    string
 	requireBearer       bool
+	jwtHMACSecret       string
+	jwtPubKeyPEMPath    string
 	allowSamplingTools  bool
 	allowElicitHosts    string
 	bridgeProtocol      string
@@ -130,6 +132,8 @@ func registerCommonProxyFlags(fs *flag.FlagSet, pf *proxyFlags) {
 	fs.StringVar(&pf.expectedIssuer, "expected-issuer", "", "Exact OAuth 2.1 token issuer URL (RFC 9207)")
 	fs.StringVar(&pf.expectedAudience, "expected-audience", "", "Exact OAuth 2.1 Resource Indicator audience URI (RFC 8707)")
 	fs.BoolVar(&pf.requireBearer, "require-bearer", false, "Fail closed with HTTP 401 when Authorization Bearer token is absent or invalid")
+	fs.StringVar(&pf.jwtHMACSecret, "jwt-hmac-secret", "", "Optional HS256 secret to cryptographically verify Authorization JWTs")
+	fs.StringVar(&pf.jwtPubKeyPEMPath, "jwt-pubkey-pem", "", "Optional RSA/ECDSA PEM public key file for RS256/ES256 JWT verification")
 	fs.BoolVar(&pf.allowSamplingTools, "allow-sampling-tools", false, "Allow server-initiated sampling/createMessage embedded tool definitions (SEP-1577)")
 	fs.StringVar(&pf.allowElicitHosts, "allow-elicitation-hosts", "", "Comma-separated allowed hostnames for URL-mode elicitation (SEP-1036)")
 	fs.StringVar(&pf.bridgeProtocol, "bridge-protocol", "off", "Bidirectional MCP bridge mode: off, auto, 2026-07-28, or 2025-11-25")
@@ -783,6 +787,12 @@ func buildProxyConfigFromFlags(pf proxyFlags) (proxy.Config, func(), error) {
 			cfg.ExpectedAudience = pol.ExpectedAudience
 		}
 		cfg.RequireBearer = pol.RequireBearer
+		if pf.jwtHMACSecret == "" && pol.JWTHMACSecret != "" {
+			pf.jwtHMACSecret = pol.JWTHMACSecret
+		}
+		if pf.jwtPubKeyPEMPath == "" && pol.JWTPublicKeyPEMPath != "" {
+			pf.jwtPubKeyPEMPath = pol.JWTPublicKeyPEMPath
+		}
 		if pol.BridgeProtocol != "" {
 			cfg.BridgeMode = pol.BridgeProtocol
 		}
@@ -838,6 +848,16 @@ func buildProxyConfigFromFlags(pf proxyFlags) (proxy.Config, func(), error) {
 	}
 	if pf.requireBearer {
 		cfg.RequireBearer = true
+	}
+	if pf.jwtHMACSecret != "" {
+		cfg.JWTVerify.HMACSecret = []byte(pf.jwtHMACSecret)
+	}
+	if pf.jwtPubKeyPEMPath != "" {
+		pemBytes, err := os.ReadFile(pf.jwtPubKeyPEMPath)
+		if err != nil {
+			return cfg, func() {}, fmt.Errorf("jwt-pubkey-pem: %w", err)
+		}
+		cfg.JWTVerify.PublicKeyPEM = pemBytes
 	}
 	if pf.bridgeProtocol != "" && pf.bridgeProtocol != "off" {
 		cfg.BridgeMode = pf.bridgeProtocol

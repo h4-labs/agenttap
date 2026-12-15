@@ -205,8 +205,9 @@ func TestAuditCIMDURLAndOAuthBinding(t *testing.T) {
 	if _, vs := InspectBearerHeader("", "https://auth.example.org", "https://mcp.example.org", true); !hasRule(vs, "MCP-OAUTH-003") {
 		t.Fatalf("expected MCP-OAUTH-003 for missing bearer header, got %+v", vs)
 	}
+	jwtHdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 	jwtPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://auth.example.org","sub":"alice","aud":"https://mcp.example.org"}`))
-	claims, vs := InspectBearerHeader("Bearer hdr."+jwtPayload+".sig", "https://auth.example.org", "https://mcp.example.org", true)
+	claims, vs := InspectBearerHeader("Bearer "+jwtHdr+"."+jwtPayload+".sig", "https://auth.example.org", "https://mcp.example.org", true)
 	if len(vs) != 0 || claims.Subject != "alice" || claims.Issuer != "https://auth.example.org" {
 		t.Fatalf("expected clean Bearer JWT validation, got claims=%+v vs=%+v", claims, vs)
 	}

@@ -37,6 +37,8 @@ type Policy struct {
 	ExpectedIssuer       string   `json:"expected_issuer,omitempty"`
 	ExpectedAudience     string   `json:"expected_audience,omitempty"`
 	RequireBearer        bool     `json:"require_bearer,omitempty"`
+	JWTHMACSecret        string   `json:"jwt_hmac_secret,omitempty"`
+	JWTPublicKeyPEMPath  string   `json:"jwt_pubkey_pem,omitempty"`
 	StateHandleKey       string   `json:"state_handle_key,omitempty"`
 	BridgeProtocol       string   `json:"bridge_protocol,omitempty"`
 	OCSFPath             string   `json:"ocsf_path,omitempty"`
@@ -146,6 +148,10 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 			p.AllowSamplingTools = strings.EqualFold(vClean, "true")
 		case "require_bearer":
 			p.RequireBearer = strings.EqualFold(vClean, "true")
+		case "jwt_hmac_secret":
+			p.JWTHMACSecret = vClean
+		case "jwt_pubkey_pem":
+			p.JWTPublicKeyPEMPath = vClean
 		case "entropy_threshold":
 			if f, err := strconv.ParseFloat(vClean, 64); err == nil {
 				p.EntropyThreshold = f

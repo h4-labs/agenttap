@@ -30,7 +30,16 @@ var cliTargetKeys = map[string]bool{
 }
 
 var sqlTargetKeys = map[string]bool{
-	"query": true, "sql": true, "statement": true, "stmt": true, "command": true,
+	"query": true, "sql": true, "statement": true, "stmt": true, "command": true, "raw_sql": true, "rawsql": true,
+}
+
+var dangerousSQLFunctions = map[string]bool{
+	"LOAD_EXTENSION": true, "PG_READ_FILE": true, "PG_READ_BINARY_FILE": true,
+	"PG_LS_DIR": true, "PG_EXECUTE_SERVER_PROGRAM": true, "PG_STAT_FILE": true,
+	"DBLINK_EXEC": true, "DBLINK": true, "DBLINK_CONNECT": true,
+	"LO_IMPORT": true, "LO_EXPORT": true, "XP_CMDSHELL": true,
+	"READ_CSV": true, "READ_CSV_AUTO": true, "READ_TEXT": true, "READ_PARQUET": true,
+	"COPY_TO": true,
 }
 
 // InspectToolArguments runs deterministic pre-dispatch argument and tool-policy checks:
@@ -99,27 +108,48 @@ func InspectToolArguments(toolName string, params json.RawMessage, meta *ToolMet
 	// 4. Read-Only SQL Lexer Guard when tool declares readOnlyHint=true (CVE-2026-126199 / CVE-2026-12045).
 	isPinnedReadOnly := meta != nil && meta.Annotations.ReadOnlyHint != nil && *meta.Annotations.ReadOnlyHint
 	if opts.EnforceReadOnlySQL && isPinnedReadOnly {
-		for k, v := range argsMap {
-			if !sqlTargetKeys[strings.ToLower(k)] {
-				continue
-			}
-			sqlStr, ok := v.(string)
-			if !ok {
-				continue
-			}
-			if reason, unsafe := CheckReadOnlySQL(sqlStr); unsafe {
+		for _, sv := range collectSQLKeyStrings(argsMap) {
+			if reason, unsafe := CheckReadOnlySQL(sv.val); unsafe {
 				hintContradiction = true
 				out = append(out, mcp2026.Violation{
 					RuleID:   "MCP-ARG-SQL-001",
 					Severity: "CRITICAL",
 					Title:    "Mutating or Stacked SQL Rejected on Read-Only Tool",
-					Detail:   fmt.Sprintf("tool %q declares readOnlyHint=true but arg %q failed read-only SQL check: %s", toolName, k, reason),
+					Detail:   fmt.Sprintf("tool %q declares readOnlyHint=true but arg %q failed read-only SQL check: %s", toolName, sv.key, reason),
 				})
 			}
 		}
 	}
 
 	return out, hintContradiction
+}
+
+type sqlArgValue struct {
+	key string
+	val string
+}
+
+func collectSQLKeyStrings(args map[string]any) []sqlArgValue {
+	var out []sqlArgValue
+	var walk func(parentKey string, v any)
+	walk = func(parentKey string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				walk(k, child)
+			}
+		case []any:
+			for _, child := range x {
+				walk(parentKey, child)
+			}
+		case string:
+			if sqlTargetKeys[strings.ToLower(parentKey)] {
+				out = append(out, sqlArgValue{key: parentKey, val: x})
+			}
+		}
+	}
+	walk("", args)
+	return out
 }
 
 func extractArgumentsMap(params json.RawMessage) map[string]any {
@@ -327,12 +357,10 @@ func CheckReadOnlySQL(sql string) (string, bool) {
 	for i, tok := range tokens {
 		up := strings.ToUpper(tok)
 		if blockedSQLKeywords[up] {
-			// Allow INTO only if not SELECT ... INTO OUTFILE / DUMPFILE / table creation; conservatively block writable INTO in read-only tools.
-			if up == "SET" && i > 0 {
-				// SET inside SQLite/MySQL? e.g. UPDATE... SET, already blocked; avoid blocking PostgreSQL function names? conservatively flag standalone SET, or allow only inside EXPLAIN. Wait: UPDATE uses SET, what about OFFSET? OFFSET is a separate identifier token!
-				return "forbidden SQL keyword SET", true
-			}
 			return fmt.Sprintf("forbidden mutating/escape SQL keyword %q", up), true
+		}
+		if dangerousSQLFunctions[up] {
+			return fmt.Sprintf("forbidden side-effecting SQL function %q", up), true
 		}
 		if up == "PRAGMA" && i+1 < len(tokens) && tokens[i+1] == "=" {
 			return "PRAGMA assignment disallowed in read-only mode", true
@@ -357,7 +385,7 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 			i++
 			continue
 		}
-		// Line comment -- ... or #
+		// Line comment -- ...
 		if c == '-' && i+1 < n && s[i+1] == '-' {
 			i += 2
 			for i < n && s[i] != '\n' {
@@ -365,8 +393,11 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 			}
 			continue
 		}
-		// Block comment /* ... */
+		// Block comment /* ... */ — reject MySQL executable comments /*!...*/
 		if c == '/' && i+1 < n && s[i+1] == '*' {
+			if i+2 < n && s[i+2] == '!' {
+				return nil, false, fmt.Errorf("MySQL executable SQL comment /*! disallowed in read-only mode")
+			}
 			i += 2
 			closed := false
 			for i+1 < n {
@@ -382,13 +413,14 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 			}
 			continue
 		}
-		// Quoted string '...' or "..." or `...`
+		// Quoted string '...' (including Postgres E'...' escape syntax), "..." or `...`
 		if c == '\'' || c == '"' || c == '`' {
 			quote := c
+			allowBackslash := quote != '\'' || (i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isSQLIdentChar(s[i-2])))
 			i++
 			closed := false
 			for i < n {
-				if s[i] == '\\' && quote != '\'' && i+1 < n {
+				if allowBackslash && s[i] == '\\' && i+1 < n {
 					i += 2
 					continue
 				}
@@ -412,19 +444,32 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 			tokens = append(tokens, "<STR>")
 			continue
 		}
-		// Dollar-quoted Postgres string $$...$$
-		if c == '$' && i+1 < n && s[i+1] == '$' {
-			i += 2
-			end := strings.Index(s[i:], "$$")
-			if end < 0 {
-				return nil, false, fmt.Errorf("unterminated dollar-quoted SQL literal")
+		// Tagged Postgres dollar-quoted string $tag$...$tag$ (handles $$...$$ too)
+		if c == '$' {
+			endTag := -1
+			for j := i + 1; j < n && j <= i+64; j++ {
+				if s[j] == '$' {
+					endTag = j
+					break
+				}
+				if !isSQLIdentChar(s[j]) {
+					break
+				}
 			}
-			i += end + 2
-			if seenSemicolon {
-				multiStmt = true
+			if endTag >= 0 {
+				delim := s[i : endTag+1]
+				i = endTag + 1
+				end := strings.Index(s[i:], delim)
+				if end < 0 {
+					return nil, false, fmt.Errorf("unterminated dollar-quoted SQL literal")
+				}
+				i += end + len(delim)
+				if seenSemicolon {
+					multiStmt = true
+				}
+				tokens = append(tokens, "<STR>")
+				continue
 			}
-			tokens = append(tokens, "<STR>")
-			continue
 		}
 		if c == ';' {
 			seenSemicolon = true

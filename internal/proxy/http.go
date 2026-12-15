@@ -184,12 +184,13 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			return
 		}
 
-		// OAuth 2.1 Bearer + RFC 9207 Issuer + RFC 8707 Audience verification.
-		claims, oauthV := mcp2026.InspectBearerHeader(
+		// OAuth 2.1 Bearer + optional HS256/RS256/ES256 signature + RFC 9207 Issuer + RFC 8707 Audience verification.
+		claims, oauthV := mcp2026.InspectBearerHeaderVerified(
 			r.Header.Get("Authorization"),
 			hp.Cfg.ExpectedIssuer,
 			hp.Cfg.ExpectedAudience,
 			hp.Cfg.RequireBearer,
+			hp.Cfg.JWTVerify,
 		)
 		if len(oauthV) > 0 && (hp.Cfg.Enforce || hp.Cfg.RequireBearer) {
 			hp.emit(telemetry.OCSFMCPContext{
@@ -207,7 +208,7 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			http.Error(w, "agenttap: OAuth authorization rejected", http.StatusUnauthorized)
 			return
 		}
-		if claims.Subject != "" && hp.Cfg.SessionID == "" && r.Header.Get("Mcp-Session-Id") == "" {
+		if claims.Subject != "" && hp.Cfg.SessionID == "" && (claims.Verified || hp.Cfg.RequireBearer) {
 			sessionID = claims.Subject
 		}
 
@@ -249,7 +250,16 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		var violations []mcp2026.Violation
 		violations = append(violations, oauthV...)
 
-		// Optional 2025-x <-> 2026-07-28 bidirectional translation before invariant checks if bridge enabled.
+		// If the client already supplies 2026-07-28 headers, validate strict SEP-2243 invariants BEFORE
+		// applying optional bridge header injection so header spoofing/duplicate keys cannot be masked.
+		clientHasStateless := r.Header.Get(mcp2026.HeaderProtocolVersion) >= mcp2026.ProtocolVersionStateless ||
+			r.Header.Get(mcp2026.HeaderMethod) != "" ||
+			r.Header.Get(mcp2026.HeaderName) != ""
+		if clientHasStateless {
+			violations = append(violations, mcp2026.ValidateStreamableRequest(r, body)...)
+		}
+
+		// Optional 2025-x <-> 2026-07-28 bidirectional translation.
 		translatedFrom := ""
 		if hp.Cfg.BridgeMode != "" && hp.Cfg.BridgeMode != mcp2026.BridgeOff && len(bytes.TrimSpace(body)) > 0 {
 			tr := mcp2026.TranslateRequest(body, r.Header.Get(mcp2026.HeaderProtocolVersion), hp.Cfg.BridgeMode)
@@ -278,7 +288,9 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			}
 		}
 
-		violations = append(violations, mcp2026.ValidateStreamableRequest(r, body)...)
+		if !clientHasStateless {
+			violations = append(violations, mcp2026.ValidateStreamableRequest(r, body)...)
+		}
 
 		traceParent := mcp2026.ExtractTraceParent(r.Header, nil)
 		ctx := telemetry.OCSFMCPContext{
@@ -296,7 +308,8 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		}
 
 		if len(bytes.TrimSpace(body)) > 0 {
-			if msg, err := jsonrpc.ParseMessage(body, jsonrpc.FramingNDJSON); err != nil {
+			msgs, _, err := jsonrpc.ParseBatchOrMessage(body, jsonrpc.FramingNDJSON)
+			if err != nil {
 				violations = append(violations, mcp2026.Violation{
 					RuleID:   "MCP-JSON-001",
 					Severity: "HIGH",
@@ -304,26 +317,30 @@ func (hp *HTTPProxy) Handler() http.Handler {
 					Detail:   err.Error(),
 				})
 			} else {
-				if msg.Method != "" {
-					ctx.Method = msg.Method
-				}
-				ctx.RequestID = msg.IDString()
-				if tp := mcp2026.ExtractTraceParent(r.Header, msg.Params); tp != "" {
-					ctx.TraceParent = tp
-					traceParent = tp
-				}
 				if hp.Cfg.StateHandleProtector != nil {
 					unwrapped, shV := verifyIncomingStateHandles(body, hp.Cfg.StateHandleProtector, claims.Issuer, claims.Subject)
 					violations = append(violations, shV...)
 					body = unwrapped
 				}
-				if msg.Method == "tools/call" {
-					ctx.EventType = "mcp.tool_call"
-					ctx.ToolName = extractToolName(msg.Params)
-					ctx.ArgumentsRaw = string(msg.Params)
-					violations = append(violations, inspectToolCallContext(hp.Cfg, hp.Pin, hp.Taint, hp.RL, &ctx, msg.Params)...)
-				} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
-					ctx.TargetURI = extractTargetURI(msg.Params)
+				for _, msg := range msgs {
+					if msg.Method != "" {
+						ctx.Method = msg.Method
+					}
+					if ctx.RequestID == "" {
+						ctx.RequestID = msg.IDString()
+					}
+					if tp := mcp2026.ExtractTraceParent(r.Header, msg.Params); tp != "" {
+						ctx.TraceParent = tp
+						traceParent = tp
+					}
+					if msg.Method == "tools/call" {
+						ctx.EventType = "mcp.tool_call"
+						ctx.ToolName = extractToolName(msg.Params)
+						ctx.ArgumentsRaw = string(msg.Params)
+						violations = append(violations, inspectToolCallContext(hp.Cfg, hp.Pin, hp.Taint, hp.RL, &ctx, msg.Params)...)
+					} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
+						ctx.TargetURI = extractTargetURI(msg.Params)
+					}
 				}
 			}
 		}
@@ -367,10 +384,15 @@ func (hp *HTTPProxy) resolveSessionID(r *http.Request) string {
 	if hp.Cfg.SessionID != "" {
 		return hp.Cfg.SessionID
 	}
-	if sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); sid != "" {
-		return sid
+	// Never trust unverified client-rotatable Mcp-Session-Id headers or ephemeral TCP ports;
+	// bind non-authenticated HTTP sessions to client IP address.
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+		return "ip:" + host
 	}
-	return r.RemoteAddr
+	if r.RemoteAddr != "" {
+		return "ip:" + r.RemoteAddr
+	}
+	return "http-default"
 }
 
 func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer string, meta reqBridgeMeta) ([]byte, bool, string) {
@@ -388,23 +410,34 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 	}
 	var violations []mcp2026.Violation
 
-	if msg, err := jsonrpc.ParseMessage(body, jsonrpc.FramingNDJSON); err == nil {
-		ctx.RequestID = msg.IDString()
-		if msg.IsRequest() {
-			ctx.Method = msg.Method
-			switch msg.Method {
-			case "sampling/createMessage":
-				ctx.EventType = "mcp.sampling"
-			case "elicitation/create":
-				ctx.EventType = "mcp.elicitation"
+	if msgs, _, err := jsonrpc.ParseBatchOrMessage(body, jsonrpc.FramingNDJSON); err != nil {
+		violations = append(violations, mcp2026.Violation{
+			RuleID:   "MCP-JSON-001",
+			Severity: "HIGH",
+			Title:    "Malformed or Overly Nested Server JSON-RPC Payload",
+			Detail:   err.Error(),
+		})
+	} else {
+		for _, msg := range msgs {
+			if ctx.RequestID == "" {
+				ctx.RequestID = msg.IDString()
 			}
-			violations = append(violations, mcp2026.InspectServerInitiatedRequest(
-				protoVer, msg.Method, msg.Params, hp.Cfg.Sampling, hp.Cfg.Elicitation,
-			)...)
-		}
-		if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
-			pinV, _ := hp.Pin.InspectToolsList(msg.Result)
-			violations = append(violations, pinV...)
+			if msg.IsRequest() {
+				ctx.Method = msg.Method
+				switch msg.Method {
+				case "sampling/createMessage":
+					ctx.EventType = "mcp.sampling"
+				case "elicitation/create":
+					ctx.EventType = "mcp.elicitation"
+				}
+				violations = append(violations, mcp2026.InspectServerInitiatedRequest(
+					protoVer, msg.Method, msg.Params, hp.Cfg.Sampling, hp.Cfg.Elicitation,
+				)...)
+			}
+			if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
+				pinV, _ := hp.Pin.InspectToolsList(msg.Result)
+				violations = append(violations, pinV...)
+			}
 		}
 	}
 
@@ -419,9 +452,6 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 		body = redacted
 	}
 
-	if hp.Cfg.Enforce && len(violations) > 0 {
-		ctx.Blocked = true
-	}
 	ev := hp.emit(ctx, violations)
 	if hp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, "agenttap: server payload blocked by MCP security policy"
@@ -434,6 +464,9 @@ func (hp *HTTPProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Vio
 	var matches []telemetry.SigmaMatch
 	if hp.Cfg.Sigma != nil {
 		matches = hp.Cfg.Sigma.ObserveEvent(draft)
+	}
+	if hp.Cfg.Enforce && (len(violations) > 0 || len(matches) > 0) {
+		ctx.Blocked = true
 	}
 	ev := telemetry.NewOCSFEvent(ctx, violations, matches)
 	_ = hp.Cfg.OCSF.Write(ev)
@@ -667,7 +700,7 @@ func (sr *sseInspectReader) flushBufferedEvent() {
 	if len(sr.dataLines) > 0 {
 		assembled := bytes.Join(sr.dataLines, []byte("\n"))
 		trimPayload := bytes.TrimSpace(assembled)
-		if len(trimPayload) > 0 && trimPayload[0] == '{' {
+		if len(trimPayload) > 0 && (trimPayload[0] == '{' || trimPayload[0] == '[') {
 			out, blocked, blockMsg := sr.hp.inspectServerPayload(trimPayload, "sse", sr.protoVer, sr.meta)
 			if blocked {
 				errObj, _ := json.Marshal(map[string]any{

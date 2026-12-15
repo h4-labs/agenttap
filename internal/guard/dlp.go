@@ -23,13 +23,13 @@ var secretRules = []secretRule{
 	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`)},
 	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-(proj-)?[A-Za-z0-9\-_]{32,})\b`)},
 	{id: "DLP-STRIPE-001", name: "Stripe Live Secret Key", severity: "CRITICAL", re: regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{20,}\b`)},
-	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`-----BEGIN\s+(RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`)},
+	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`)},
 	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
 }
 
 var (
-	reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
-	reSensitiveKeyName = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|password|secret)`)
+	reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|bearer)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
+	reSensitiveKeyName = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|password|passwd|secret)`)
 )
 
 // ScanAndRedactSecrets detects structured credentials and contextual high-entropy secrets
@@ -118,7 +118,7 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 		}
 	}
 
-	if hasUnicodeEscape {
+	if hasUnicodeEscape || (len(current) <= 2*1024*1024 && bytes.ContainsAny(current, `"{`)) {
 		if doc, changed, vExtra, ok := inspectStructuredJSON(current, redact, matchedVals, seenEnt, entropyThreshold); ok {
 			out = append(out, vExtra...)
 			if redact && changed {
