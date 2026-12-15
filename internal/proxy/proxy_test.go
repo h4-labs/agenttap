@@ -56,7 +56,7 @@ func TestHTTPProxy_StatelessInvariantsHostOriginAndRedirect(t *testing.T) {
 		t.Fatalf("expected 403 for untrusted Origin, got %d", recOrigin.Code)
 	}
 
-	// 3. Mcp-Method mismatch under 2026-07-28 blocked with 403.
+	// 3. Mcp-Method mismatch under 2026-07-28 blocked with SEP-2243 HTTP 400 and -32020.
 	reqBadMethod := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shell"}}`))
 	reqBadMethod.Host = "127.0.0.1:8787"
 	reqBadMethod.Header.Set("Content-Type", "application/json")
@@ -64,8 +64,8 @@ func TestHTTPProxy_StatelessInvariantsHostOriginAndRedirect(t *testing.T) {
 	reqBadMethod.Header.Set(mcp2026.HeaderMethod, "ping")
 	rec2 := httptest.NewRecorder()
 	hp.Handler().ServeHTTP(rec2, reqBadMethod)
-	if rec2.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for Mcp-Method mismatch, got %d", rec2.Code)
+	if rec2.Code != http.StatusBadRequest || !strings.Contains(rec2.Body.String(), "-32020") {
+		t.Fatalf("expected 400 + -32020 for Mcp-Method mismatch, got %d %s", rec2.Code, rec2.Body.String())
 	}
 
 	// 4. Cross-origin 307 redirect blocked with 502 JSON-RPC error.
@@ -346,5 +346,151 @@ func TestHelperMCPServer(t *testing.T) {
 			"result":  result,
 		})
 		_ = jsonrpc.WriteFrame(os.Stdout, resp, fr)
+	}
+}
+
+func TestHTTPProxy_MultilineSSE_OAuth_StateHandle_Bridge_OOM(t *testing.T) {
+	const fakeAWSKey = "AKIAIOSFODNN7EXAMPLE"
+	protector, err := mcp2026.NewStateHandleProtector([]byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotMethod string
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var bodyDoc map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&bodyDoc)
+		gotMethod, _ = bodyDoc["method"].(string)
+
+		switch gotMethod {
+		case "server/discover":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","serverInfo":{"name":"bridged","version":"1.0"},"requestState":"raw-cursor-9"}}`))
+		case "tools/list":
+			// Multi-line SSE frame carrying an AWS key split across two data: lines.
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintln(w, `event: message`)
+			_, _ = fmt.Fprintln(w, `data: {"jsonrpc":"2.0","id":2,`)
+			_, _ = fmt.Fprintf(w, "data: \"result\":{\"text\":\"%s\"}}\n\n", fakeAWSKey)
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"ok":true}}`))
+		}
+	}))
+	defer backend.Close()
+
+	cfg := DefaultConfig()
+	cfg.Enforce = true
+	cfg.RedactSecrets = true
+	cfg.RequireBearer = true
+	cfg.ExpectedIssuer = "https://idp.example.org"
+	cfg.ExpectedAudience = "https://mcp.example.org"
+	cfg.StateHandleProtector = protector
+	cfg.BridgeMode = mcp2026.BridgeStateless
+	cfg.MaxBodyBytes = 1024
+
+	hp, err := NewHTTPProxy(backend.URL, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwtHdr := "eyJhbGciOiJub25lIn0"
+	jwtPay := "eyJpc3MiOiJodHRwczovL2lkcC5leGFtcGxlLm9yZyIsInN1YiI6InVzZXItMSIsImF1ZCI6Imh0dHBzOi8vbWNwLmV4YW1wbGUub3JnIn0"
+	validAuth := "Bearer " + jwtHdr + "." + jwtPay + ".sig"
+
+	// 1. Missing Bearer token rejected fail-closed with HTTP 401.
+	reqNoAuth := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	reqNoAuth.Host = "127.0.0.1:8787"
+	reqNoAuth.Header.Set("Content-Type", "application/json")
+	recNoAuth := httptest.NewRecorder()
+	hp.Handler().ServeHTTP(recNoAuth, reqNoAuth)
+	if recNoAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when Bearer token missing, got %d", recNoAuth.Code)
+	}
+
+	// 2. Oversized body (> MaxBodyBytes) rejected with 413 Payload Too Large.
+	bigBody := `{"jsonrpc":"2.0","id":1,"method":"ping","pad":"` + strings.Repeat("A", 1200) + `"}`
+	reqBig := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(bigBody))
+	reqBig.Host = "127.0.0.1:8787"
+	reqBig.Header.Set("Content-Type", "application/json")
+	reqBig.Header.Set("Authorization", validAuth)
+	recBig := httptest.NewRecorder()
+	hp.Handler().ServeHTTP(recBig, reqBig)
+	if recBig.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 on oversized body, got %d", recBig.Code)
+	}
+
+	// 3. Bridge legacy 2025 initialize -> 2026-07-28 server/discover AND seal outgoing requestState!
+	reqInit := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}`))
+	reqInit.Host = "127.0.0.1:8787"
+	reqInit.Header.Set("Content-Type", "application/json")
+	reqInit.Header.Set("Authorization", validAuth)
+	recInit := httptest.NewRecorder()
+	hp.Handler().ServeHTTP(recInit, reqInit)
+	if recInit.Code != http.StatusOK || gotMethod != "server/discover" {
+		t.Fatalf("expected bridged 200 OK via server/discover, got code=%d method=%q body=%s", recInit.Code, gotMethod, recInit.Body.String())
+	}
+	if !strings.Contains(recInit.Body.String(), `"v1.`) {
+		t.Fatalf("expected requestState to be HMAC-sealed in response, got %s", recInit.Body.String())
+	}
+
+	// 4. Forged stateHandle from client rejected with 403.
+	reqBadState := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"requestState":"v1.forged.handle"}}`))
+	reqBadState.Host = "127.0.0.1:8787"
+	reqBadState.Header.Set("Content-Type", "application/json")
+	reqBadState.Header.Set("Authorization", validAuth)
+	recBadState := httptest.NewRecorder()
+	hp.Handler().ServeHTTP(recBadState, reqBadState)
+	if recBadState.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on tampered stateHandle, got %d %s", recBadState.Code, recBadState.Body.String())
+	}
+
+	// 5. Multi-line SSE frame carrying AWS secret is caught & blocked by enforce mode.
+	reqSSE := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`))
+	reqSSE.Host = "127.0.0.1:8787"
+	reqSSE.Header.Set("Content-Type", "application/json")
+	reqSSE.Header.Set("Authorization", validAuth)
+	recSSE := httptest.NewRecorder()
+	hp.Handler().ServeHTTP(recSSE, reqSSE)
+	if strings.Contains(recSSE.Body.String(), fakeAWSKey) || !strings.Contains(recSSE.Body.String(), `-32003`) {
+		t.Fatalf("expected multi-line SSE frame carrying AWS key to be blocked, got: %s", recSSE.Body.String())
+	}
+}
+
+func TestStdioProxyLarge10MBNoDeadlock(t *testing.T) {
+	if os.Getenv("AGENTTAP_HELPER_10MB") == "1" {
+		br := bufio.NewReader(os.Stdin)
+		raw, fr, err := jsonrpc.ReadFrame(br)
+		if err != nil {
+			os.Exit(1)
+		}
+		msg, err := jsonrpc.ParseMessage(raw, fr)
+		if err != nil {
+			os.Exit(1)
+		}
+		bigPayload := strings.Repeat("x", 10*1024*1024)
+		resp, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      msg.ID,
+			"result":  map[string]any{"blob": bigPayload},
+		})
+		_ = jsonrpc.WriteFrame(os.Stdout, resp, fr)
+		os.Exit(0)
+	}
+
+	t.Setenv("AGENTTAP_HELPER_10MB", "1")
+	cfg := DefaultConfig()
+	cfg.RedactSecrets = true
+	sp := NewStdioProxy(cfg)
+
+	req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "dump"}})
+	var clientOut, errOut bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+
+	if err := sp.Run(ctx, os.Args[0], []string{"-test.run=TestStdioProxyLarge10MBNoDeadlock"}, bytes.NewReader(append(req, '\n')), &clientOut, &errOut); err != nil {
+		t.Fatalf("10MB StdioProxy.Run failed/deadlocked: %v (stderr=%s)", err, errOut.String())
+	}
+	if clientOut.Len() < 10*1024*1024 {
+		t.Fatalf("expected >10MB response intact, got %d bytes", clientOut.Len())
 	}
 }

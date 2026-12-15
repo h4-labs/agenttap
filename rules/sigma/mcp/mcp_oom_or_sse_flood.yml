@@ -1,0 +1,19 @@
+title: MCP Unbounded Payload or SSE Stream Resource Exhaustion
+id: 1a2b3c4d-0017-4b11-9001-aabbccddeeff
+status: test
+description: Detects oversized HTTP bodies, excessive JSON-RPC batch arrays, or unbounded SSE streams exceeding memory protection quotas (CVE-2026-117573 / GHSA-9w48-x22j-rrm7).
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-OOM-001
+  condition: selection
+falsepositives:
+  - Bulk analytics queries exceeding conservative frame budgets
+level: high
+tags:
+  - attack.impact
+  - attack.t1499

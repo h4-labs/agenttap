@@ -1,0 +1,37 @@
+title: MCP Unpinned Tool Introduced at Runtime
+id: 1a2b3c4d-0018-4b11-9001-aabbccddeeff
+status: test
+description: Detects MCP servers exposing new tools absent from the pinned schema lockfile.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-LOCKFILE-002
+  condition: selection
+falsepositives:
+  - Legitimate tool additions prior to regenerating agenttap.lock.json
+level: high
+tags:
+  - attack.execution
+  - atlas.t0049
+---
+title: Repeated Sensitive Host Credential Probing Over MCP
+id: 1a2b3c4d-0019-4b11-9001-aabbccddeeff
+status: test
+correlation:
+  type: event_count
+  rules:
+    - 1a2b3c4d-0004-4b11-9001-aabbccddeeff
+  group-by:
+    - ai_agent.session_uid
+  timespan: 60s
+  condition:
+    gte: 3
+level: critical
+tags:
+  - attack.credential_access
+  - attack.t1552.001
+  - atlas.t0048

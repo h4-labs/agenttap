@@ -1,0 +1,20 @@
+title: MCP Tool Schema or Annotation Drift (Rug Pull)
+id: 1a2b3c4d-0006-4b11-9001-aabbccddeeff
+status: test
+description: Detects mid-session or post-lockfile modification of tool schema definitions or behavioral hints.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-RUGPULL-001
+  condition: selection
+falsepositives:
+  - Planned MCP server upgrades before regenerating agenttap.lock.json
+level: critical
+tags:
+  - attack.initial_access
+  - attack.t1195.002
+  - atlas.t0049

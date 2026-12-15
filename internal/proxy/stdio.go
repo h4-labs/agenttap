@@ -19,26 +19,29 @@ import (
 // StdioProxy transparently wraps a local stdio MCP server (such as @modelcontextprotocol/server-filesystem
 // or `velociraptor mcp`), inspecting bidirectional JSON-RPC 2.0 frames and emitting OCSF JSONL telemetry.
 type StdioProxy struct {
-	Cfg Config
-	Pin *guard.SchemaPin
+	Cfg            Config
+	Pin            *guard.SchemaPin
+	Taint          *guard.TaintTracker
+	RL             *rateLimiter
+	mu             sync.Mutex
+	translatedIDs  map[string]string
 }
 
 func NewStdioProxy(cfg Config) *StdioProxy {
-	pin := guard.NewSchemaPin()
-	if len(cfg.LockfilePins) > 0 {
-		if cfg.StrictLock {
-			pin.SeedStrict(cfg.LockfilePins)
-		} else {
-			pin.Seed(cfg.LockfilePins)
-		}
+	if cfg.SessionID == "" {
+		cfg.SessionID = "stdio-local"
 	}
 	return &StdioProxy{
-		Cfg: cfg,
-		Pin: pin,
+		Cfg:           cfg,
+		Pin:           newPinFromConfig(cfg),
+		Taint:         guard.NewTaintTracker(cfg.Taint),
+		RL:            newRateLimiter(cfg.RateLimitPerMin),
+		translatedIDs: make(map[string]string),
 	}
 }
 
-// Run spawns cmdName with args, bridges clientIn/clientOut <-> child stdin/stdout, and enforces policy.
+// Run spawns cmdName with args, bridges clientIn/clientOut <-> child stdin/stdout, and enforces policy
+// with concurrent buffered I/O (safe against large >10MB multi-frame stdio payloads).
 func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, clientIn io.Reader, clientOut, errOut io.Writer) error {
 	cmd := exec.CommandContext(ctx, cmdName, args...)
 	cmd.Stderr = errOut
@@ -68,7 +71,7 @@ func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, cl
 	go func() {
 		defer wg.Done()
 		defer childIn.Close()
-		br := bufio.NewReaderSize(clientIn, 64*1024)
+		br := bufio.NewReaderSize(clientIn, 256*1024)
 		for {
 			raw, fr, rerr := jsonrpc.ReadFrame(br)
 			if rerr != nil {
@@ -98,7 +101,7 @@ func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, cl
 	// server -> client
 	go func() {
 		defer wg.Done()
-		br := bufio.NewReaderSize(childOut, 64*1024)
+		br := bufio.NewReaderSize(childOut, 256*1024)
 		for {
 			raw, fr, rerr := jsonrpc.ReadFrame(br)
 			if rerr != nil {
@@ -131,21 +134,45 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		EventType: "mcp.stdio_request",
 		Transport: "stdio",
 		Direction: "client->server",
+		SessionID: sp.Cfg.SessionID,
+		AgentName: sp.Cfg.AgentName,
 		Bytes:     len(raw),
 	}
 	var violations []mcp2026.Violation
 	var idRaw json.RawMessage
 
+	if sp.Cfg.BridgeMode != "" && sp.Cfg.BridgeMode != mcp2026.BridgeOff {
+		tr := mcp2026.TranslateRequest(raw, "", sp.Cfg.BridgeMode)
+		raw = tr.Body
+		if tr.TranslatedFrom != "" {
+			if msgTmp, err := jsonrpc.ParseMessage(raw, fr); err == nil && msgTmp.IDString() != "" {
+				sp.mu.Lock()
+				sp.translatedIDs[msgTmp.IDString()] = tr.TranslatedFrom
+				sp.mu.Unlock()
+			}
+		}
+	}
+
 	if msg, err := jsonrpc.ParseMessage(raw, fr); err == nil {
 		idRaw = msg.ID
 		ctx.RequestID = msg.IDString()
 		ctx.Method = msg.Method
+		ctx.TraceParent = mcp2026.ExtractTraceParent(nil, msg.Params)
 		if msg.Method == "tools/call" {
 			ctx.EventType = "mcp.tool_call"
 			ctx.ToolName = extractToolName(msg.Params)
 			ctx.ArgumentsRaw = string(msg.Params)
-			violations = append(violations, sp.Cfg.Roots.InspectToolArgs(ctx.ToolName, msg.Params)...)
+			violations = append(violations, inspectToolCallContext(sp.Cfg, sp.Pin, sp.Taint, sp.RL, &ctx, msg.Params)...)
+		} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
+			ctx.TargetURI = extractTargetURI(msg.Params)
 		}
+	} else {
+		violations = append(violations, mcp2026.Violation{
+			RuleID:   "MCP-JSON-001",
+			Severity: "HIGH",
+			Title:    "Malformed or Overly Nested Stdio JSON-RPC Frame",
+			Detail:   err.Error(),
+		})
 	}
 
 	redacted, dlpV := guard.ScanAndRedactSecrets(raw, sp.Cfg.RedactSecrets, sp.Cfg.EntropyThreshold)
@@ -155,6 +182,9 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		raw = redacted
 	}
 
+	if sp.Cfg.Enforce && len(violations) > 0 {
+		ctx.Blocked = true
+	}
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, idRaw
@@ -167,16 +197,31 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		EventType: "mcp.tool_response",
 		Transport: "stdio",
 		Direction: "server->client",
+		SessionID: sp.Cfg.SessionID,
+		AgentName: sp.Cfg.AgentName,
 		Bytes:     len(raw),
 	}
 	var violations []mcp2026.Violation
 	var idRaw json.RawMessage
+	translatedFrom := ""
 
 	if msg, err := jsonrpc.ParseMessage(raw, fr); err == nil {
 		idRaw = msg.ID
 		ctx.RequestID = msg.IDString()
+		if ctx.RequestID != "" {
+			sp.mu.Lock()
+			translatedFrom = sp.translatedIDs[ctx.RequestID]
+			delete(sp.translatedIDs, ctx.RequestID)
+			sp.mu.Unlock()
+		}
 		if msg.IsRequest() {
 			ctx.Method = msg.Method
+			switch msg.Method {
+			case "sampling/createMessage":
+				ctx.EventType = "mcp.sampling"
+			case "elicitation/create":
+				ctx.EventType = "mcp.elicitation"
+			}
 			violations = append(violations, mcp2026.InspectServerInitiatedRequest(
 				"", msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
 			)...)
@@ -187,6 +232,10 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		}
 	}
 
+	if translatedFrom != "" {
+		raw = mcp2026.TranslateResponse(raw, translatedFrom, sp.Cfg.BridgeMode)
+	}
+
 	redacted, dlpV := guard.ScanAndRedactSecrets(raw, sp.Cfg.RedactSecrets, sp.Cfg.EntropyThreshold)
 	violations = append(violations, dlpV...)
 	if len(dlpV) > 0 && sp.Cfg.RedactSecrets {
@@ -194,6 +243,9 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		raw = redacted
 	}
 
+	if sp.Cfg.Enforce && len(violations) > 0 {
+		ctx.Blocked = true
+	}
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, idRaw
@@ -203,7 +255,10 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 
 func (sp *StdioProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Violation) telemetry.OCSFEvent {
 	draft := telemetry.NewOCSFEvent(ctx, violations, nil)
-	matches := sp.Cfg.Sigma.Evaluate(draft.FlatFields())
+	var matches []telemetry.SigmaMatch
+	if sp.Cfg.Sigma != nil {
+		matches = sp.Cfg.Sigma.ObserveEvent(draft)
+	}
 	ev := telemetry.NewOCSFEvent(ctx, violations, matches)
 	_ = sp.Cfg.OCSF.Write(ev)
 	if sp.Cfg.OnEvent != nil {

@@ -1,0 +1,19 @@
+title: MCP Path Traversal or Roots Boundary Escape
+id: 1a2b3c4d-0010-4b11-9001-aabbccddeeff
+status: test
+description: Detects directory traversal or symlink escapes attempting to access paths outside configured MCP workspace roots.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-ROOT-002
+  condition: selection
+falsepositives:
+  - Misconfigured workspace root allowlists during setup
+level: high
+tags:
+  - attack.collection
+  - attack.t1005

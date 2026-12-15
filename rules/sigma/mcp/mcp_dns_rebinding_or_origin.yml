@@ -1,0 +1,22 @@
+title: MCP DNS Rebinding or Untrusted Origin Attempt
+id: 1a2b3c4d-0011-4b11-9001-aabbccddeeff
+status: test
+description: Detects HTTP Host or Origin header validation failures indicating local DNS rebinding or cross-site browser CSRF against MCP servers.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains:
+      - MCP-HOST-001
+      - MCP-ORIGIN-001
+      - MCP-2026-CT-001
+  condition: selection
+falsepositives:
+  - Local reverse proxies before host allowlist configuration
+level: critical
+tags:
+  - attack.initial_access
+  - attack.t1190

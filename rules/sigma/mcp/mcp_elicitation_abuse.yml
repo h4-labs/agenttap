@@ -1,0 +1,20 @@
+title: MCP Server-Initiated Elicitation Abuse Attempt
+id: 1a2b3c4d-0015-4b11-9001-aabbccddeeff
+status: test
+description: Detects server-initiated elicitation/create frames or unsafe URL-mode elicitation targets violating MCP boundaries.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    mcp.event_type: mcp.elicitation
+    mcp.direction: server->client
+  condition: selection
+falsepositives:
+  - Explicitly allowlisted URL-mode OAuth elicitation hosts
+level: high
+tags:
+  - attack.initial_access
+  - atlas.t0051

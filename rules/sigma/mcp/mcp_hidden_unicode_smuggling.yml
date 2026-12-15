@@ -1,0 +1,20 @@
+title: MCP Hidden or Bidi Unicode Smuggling in Tool Metadata
+id: 1a2b3c4d-0009-4b11-9001-aabbccddeeff
+status: test
+description: Detects invisible, bidi override, or tag-block Unicode characters inside MCP tool metadata.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-UNICODE-001
+  condition: selection
+falsepositives:
+  - None
+level: critical
+tags:
+  - attack.defense_evasion
+  - attack.t1027
+  - atlas.t0051

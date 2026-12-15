@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,40 +20,27 @@ import (
 	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
-// Config controls enforcement and telemetry behavior for both stdio and HTTP proxies.
-type Config struct {
-	Enforce           bool
-	RedactSecrets     bool
-	EntropyThreshold  float64
-	AllowedHosts      []string
-	AllowedOrigins    []string
-	Roots             guard.RootsPolicy
-	Sampling          mcp2026.SamplingPolicy
-	Elicitation       mcp2026.ElicitationPolicy
-	Sigma             *telemetry.SigmaEngine
-	OCSF              *telemetry.OCSFWriter
-	LockfilePins      map[string]string
-	StrictLock        bool
-	OnEvent           func(telemetry.OCSFEvent)
-}
+type reqMetaContextKey struct{}
 
-func DefaultConfig() Config {
-	return Config{
-		Enforce:          false,
-		RedactSecrets:    true,
-		EntropyThreshold: 4.5,
-		Roots:            guard.DefaultRootsPolicy(),
-	}
+type reqBridgeMeta struct {
+	translatedFrom string
+	issuer         string
+	subject        string
+	sessionID      string
+	traceParent    string
 }
 
 // HTTPProxy is a transparent reverse proxy for Streamable HTTP and SSE MCP servers.
-// It enforces strict Host and Origin checks (anti-DNS-rebinding), MCP 2026-07-28 header
-// invariants, blocks cross-origin 307/308 redirects, inspects SSE frames incrementally,
-// and emits OCSF JSONL telemetry evaluated against Sigma v2 rules.
+// It enforces strict Host/Origin checks (anti-DNS-rebinding), OAuth 2.1 iss/aud binding,
+// MCP 2026-07-28 header invariants (with optional 2025-x bidirectional bridging),
+// multi-line SSE inspection with OOM budgets, StateHandle HMAC sealing, Cross-Server Taint,
+// semantic argument guards, and OCSF/Sigma v2 telemetry.
 type HTTPProxy struct {
 	Target *url.URL
 	Cfg    Config
 	Pin    *guard.SchemaPin
+	Taint  *guard.TaintTracker
+	RL     *rateLimiter
 }
 
 func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
@@ -60,18 +48,12 @@ func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("invalid target URL %q", targetURL)
 	}
-	pin := guard.NewSchemaPin()
-	if len(cfg.LockfilePins) > 0 {
-		if cfg.StrictLock {
-			pin.SeedStrict(cfg.LockfilePins)
-		} else {
-			pin.Seed(cfg.LockfilePins)
-		}
-	}
 	return &HTTPProxy{
 		Target: u,
 		Cfg:    cfg,
-		Pin:    pin,
+		Pin:    newPinFromConfig(cfg),
+		Taint:  guard.NewTaintTracker(cfg.Taint),
+		RL:     newRateLimiter(cfg.RateLimitPerMin),
 	}, nil
 }
 
@@ -80,6 +62,8 @@ func (hp *HTTPProxy) Handler() http.Handler {
 	rp.FlushInterval = -1
 
 	rp.ModifyResponse = func(resp *http.Response) error {
+		meta, _ := resp.Request.Context().Value(reqMetaContextKey{}).(reqBridgeMeta)
+
 		// Block cross-origin 307/308 redirects that can replay Authorization headers or POST bodies.
 		if resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect {
 			if loc := resp.Header.Get("Location"); loc != "" {
@@ -91,13 +75,18 @@ func (hp *HTTPProxy) Handler() http.Handler {
 						Detail:   fmt.Sprintf("blocked %d redirect to external host %q", resp.StatusCode, lu.Host),
 					}
 					hp.emit(telemetry.OCSFMCPContext{
-						EventType: "mcp.http_response",
-						Transport: "streamable_http",
-						Direction: "server->client",
-						Method:    resp.Request.Method + " " + resp.Request.URL.Path,
-						Blocked:   true,
+						EventType:   "mcp.http_response",
+						Transport:   "streamable_http",
+						Direction:   "server->client",
+						Method:      resp.Request.Method + " " + resp.Request.URL.Path,
+						SessionID:   meta.sessionID,
+						TraceParent: meta.traceParent,
+						Issuer:      meta.issuer,
+						Subject:     meta.subject,
+						AgentName:   hp.Cfg.AgentName,
+						Blocked:     true,
 					}, []mcp2026.Violation{v})
-					return replaceWithJSONRPCError(resp, http.StatusBadGateway, "agenttap: cross-origin redirect blocked")
+					return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: cross-origin redirect blocked")
 				}
 			}
 		}
@@ -107,21 +96,46 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		}
 		protoVer := resp.Request.Header.Get(mcp2026.HeaderProtocolVersion)
 		if ct := strings.ToLower(resp.Header.Get("Content-Type")); strings.Contains(ct, "text/event-stream") {
-			resp.Body = newSSEInspectReader(resp.Body, hp, protoVer)
+			resp.Body = newSSEInspectReader(resp.Body, hp, protoVer, meta)
 			resp.ContentLength = -1
 			resp.Header.Del("Content-Length")
 			return nil
 		}
 
-		body, err := io.ReadAll(io.LimitReader(resp.Body, jsonrpc.MaxMessageBytes))
+		maxBytes := hp.Cfg.effectiveMaxBodyBytes()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 		_ = resp.Body.Close()
 		if err != nil {
 			return err
 		}
-		out, blocked, blockMsg := hp.inspectServerPayload(body, "streamable_http", protoVer)
-		if blocked {
-			return replaceWithJSONRPCError(resp, http.StatusForbidden, blockMsg)
+		if int64(len(body)) > maxBytes {
+			v := mcp2026.Violation{
+				RuleID:   "MCP-OOM-001",
+				Severity: "CRITICAL",
+				Title:    "Server HTTP Response Exceeded Byte Budget",
+				Detail:   fmt.Sprintf("response size exceeded %d bytes", maxBytes),
+			}
+			hp.emit(telemetry.OCSFMCPContext{
+				EventType:   "mcp.http_response",
+				Transport:   "streamable_http",
+				Direction:   "server->client",
+				Method:      resp.Request.Method + " " + resp.Request.URL.Path,
+				Bytes:       len(body),
+				SessionID:   meta.sessionID,
+				TraceParent: meta.traceParent,
+				Blocked:     hp.Cfg.Enforce,
+			}, []mcp2026.Violation{v})
+			if hp.Cfg.Enforce {
+				return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: upstream response exceeded size limit")
+			}
+			body = body[:maxBytes]
 		}
+
+		out, blocked, blockMsg := hp.inspectServerPayload(body, "streamable_http", protoVer, meta)
+		if blocked {
+			return replaceWithJSONRPCError(resp, http.StatusForbidden, -32003, blockMsg)
+		}
+		out = mcp2026.TranslateResponse(out, meta.translatedFrom, hp.Cfg.BridgeMode)
 		resp.Body = io.NopCloser(bytes.NewReader(out))
 		resp.ContentLength = int64(len(out))
 		resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
@@ -129,6 +143,7 @@ func (hp *HTTPProxy) Handler() http.Handler {
 	}
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sessionID := hp.resolveSessionID(r)
 		if !validateHost(r.Host, hp.Cfg.AllowedHosts) {
 			v := mcp2026.Violation{
 				RuleID:   "MCP-HOST-001",
@@ -141,6 +156,8 @@ func (hp *HTTPProxy) Handler() http.Handler {
 				Transport: "streamable_http",
 				Direction: "client->server",
 				Method:    r.Method + " " + r.URL.Path,
+				SessionID: sessionID,
+				AgentName: hp.Cfg.AgentName,
 				Blocked:   true,
 			}, []mcp2026.Violation{v})
 			http.Error(w, "agenttap: untrusted Host header rejected", http.StatusForbidden)
@@ -159,28 +176,123 @@ func (hp *HTTPProxy) Handler() http.Handler {
 				Transport: "streamable_http",
 				Direction: "client->server",
 				Method:    r.Method + " " + r.URL.Path,
+				SessionID: sessionID,
+				AgentName: hp.Cfg.AgentName,
 				Blocked:   true,
 			}, []mcp2026.Violation{v})
 			http.Error(w, "agenttap: untrusted Origin header rejected", http.StatusForbidden)
 			return
 		}
 
+		// OAuth 2.1 Bearer + RFC 9207 Issuer + RFC 8707 Audience verification.
+		claims, oauthV := mcp2026.InspectBearerHeader(
+			r.Header.Get("Authorization"),
+			hp.Cfg.ExpectedIssuer,
+			hp.Cfg.ExpectedAudience,
+			hp.Cfg.RequireBearer,
+		)
+		if len(oauthV) > 0 && (hp.Cfg.Enforce || hp.Cfg.RequireBearer) {
+			hp.emit(telemetry.OCSFMCPContext{
+				EventType: "mcp.http_request",
+				Transport: "streamable_http",
+				Direction: "client->server",
+				Method:    r.Method + " " + r.URL.Path,
+				SessionID: sessionID,
+				Issuer:    claims.Issuer,
+				Subject:   claims.Subject,
+				AgentName: hp.Cfg.AgentName,
+				Blocked:   true,
+			}, oauthV)
+			w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+			http.Error(w, "agenttap: OAuth authorization rejected", http.StatusUnauthorized)
+			return
+		}
+		if claims.Subject != "" && hp.Cfg.SessionID == "" && r.Header.Get("Mcp-Session-Id") == "" {
+			sessionID = claims.Subject
+		}
+
+		maxBody := hp.Cfg.effectiveMaxBodyBytes()
 		var body []byte
 		if r.Body != nil {
-			body, _ = io.ReadAll(io.LimitReader(r.Body, jsonrpc.MaxMessageBytes))
+			var err error
+			body, err = io.ReadAll(io.LimitReader(r.Body, maxBody+1))
 			_ = r.Body.Close()
+			if err != nil {
+				http.Error(w, "agenttap: failed to read request body", http.StatusBadRequest)
+				return
+			}
+			if int64(len(body)) > maxBody {
+				v := mcp2026.Violation{
+					RuleID:   "MCP-OOM-001",
+					Severity: "CRITICAL",
+					Title:    "Request Body Exceeded Maximum Byte Budget",
+					Detail:   fmt.Sprintf("HTTP body exceeds %d bytes (CVE-2026-117573 limit)", maxBody),
+				}
+				hp.emit(telemetry.OCSFMCPContext{
+					EventType: "mcp.http_request",
+					Transport: "streamable_http",
+					Direction: "client->server",
+					Method:    r.Method + " " + r.URL.Path,
+					Bytes:     len(body),
+					SessionID: sessionID,
+					Issuer:    claims.Issuer,
+					Subject:   claims.Subject,
+					Blocked:   hp.Cfg.Enforce,
+				}, []mcp2026.Violation{v})
+				if hp.Cfg.Enforce {
+					http.Error(w, "agenttap: request entity too large", http.StatusRequestEntityTooLarge)
+					return
+				}
+			}
 		}
 
 		var violations []mcp2026.Violation
+		violations = append(violations, oauthV...)
+
+		// Optional 2025-x <-> 2026-07-28 bidirectional translation before invariant checks if bridge enabled.
+		translatedFrom := ""
+		if hp.Cfg.BridgeMode != "" && hp.Cfg.BridgeMode != mcp2026.BridgeOff && len(bytes.TrimSpace(body)) > 0 {
+			tr := mcp2026.TranslateRequest(body, r.Header.Get(mcp2026.HeaderProtocolVersion), hp.Cfg.BridgeMode)
+			body = tr.Body
+			translatedFrom = tr.TranslatedFrom
+			if tr.InjectProtoHeader != "" {
+				r.Header.Set(mcp2026.HeaderProtocolVersion, tr.InjectProtoHeader)
+			}
+			if tr.InjectMethod != "" {
+				r.Header.Set(mcp2026.HeaderMethod, tr.InjectMethod)
+			}
+			if tr.InjectName != "" {
+				r.Header.Set(mcp2026.HeaderName, tr.InjectName)
+			}
+		}
+
+		// JSON-RPC batch array size check (CVE-2026-117573).
+		if maxBatch := hp.Cfg.effectiveMaxBatchSize(); maxBatch > 0 && bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
+			if n, err := countBatchItems(body); err == nil && n > maxBatch {
+				violations = append(violations, mcp2026.Violation{
+					RuleID:   "MCP-OOM-001",
+					Severity: "CRITICAL",
+					Title:    "JSON-RPC Batch Length Exceeded Budget",
+					Detail:   fmt.Sprintf("batch contains %d elements (max=%d)", n, maxBatch),
+				})
+			}
+		}
+
 		violations = append(violations, mcp2026.ValidateStreamableRequest(r, body)...)
 
+		traceParent := mcp2026.ExtractTraceParent(r.Header, nil)
 		ctx := telemetry.OCSFMCPContext{
 			EventType:       "mcp.http_request",
 			Transport:       "streamable_http",
 			Direction:       "client->server",
 			ProtocolVersion: r.Header.Get(mcp2026.HeaderProtocolVersion),
+			SessionID:       sessionID,
 			Method:          r.Method + " " + r.URL.Path,
 			Bytes:           len(body),
+			Issuer:          claims.Issuer,
+			Subject:         claims.Subject,
+			TraceParent:     traceParent,
+			AgentName:       hp.Cfg.AgentName,
 		}
 
 		if len(bytes.TrimSpace(body)) > 0 {
@@ -196,11 +308,22 @@ func (hp *HTTPProxy) Handler() http.Handler {
 					ctx.Method = msg.Method
 				}
 				ctx.RequestID = msg.IDString()
+				if tp := mcp2026.ExtractTraceParent(r.Header, msg.Params); tp != "" {
+					ctx.TraceParent = tp
+					traceParent = tp
+				}
+				if hp.Cfg.StateHandleProtector != nil {
+					unwrapped, shV := verifyIncomingStateHandles(body, hp.Cfg.StateHandleProtector, claims.Issuer, claims.Subject)
+					violations = append(violations, shV...)
+					body = unwrapped
+				}
 				if msg.Method == "tools/call" {
 					ctx.EventType = "mcp.tool_call"
 					ctx.ToolName = extractToolName(msg.Params)
 					ctx.ArgumentsRaw = string(msg.Params)
-					violations = append(violations, hp.Cfg.Roots.InspectToolArgs(ctx.ToolName, msg.Params)...)
+					violations = append(violations, inspectToolCallContext(hp.Cfg, hp.Pin, hp.Taint, hp.RL, &ctx, msg.Params)...)
+				} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
+					ctx.TargetURI = extractTargetURI(msg.Params)
 				}
 			}
 		}
@@ -212,24 +335,55 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			body = redacted
 		}
 
+		hasHeaderErr := mcp2026.HasHeaderMismatch(violations)
+		if hp.Cfg.Enforce && len(violations) > 0 {
+			ctx.Blocked = true
+		}
 		ev := hp.emit(ctx, violations)
 		if hp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
+			if hasHeaderErr {
+				writeJSONRPCHTTPStatus(w, http.StatusBadRequest, mcp2026.HeaderMismatchErrorCode, "agenttap: SEP-2243 MCP header mismatch")
+				return
+			}
 			http.Error(w, "agenttap: request blocked by MCP security policy", http.StatusForbidden)
 			return
 		}
 
+		meta := reqBridgeMeta{
+			translatedFrom: translatedFrom,
+			issuer:         claims.Issuer,
+			subject:        claims.Subject,
+			sessionID:      sessionID,
+			traceParent:    traceParent,
+		}
+		r = r.WithContext(context.WithValue(r.Context(), reqMetaContextKey{}, meta))
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
 		rp.ServeHTTP(w, r)
 	})
 }
 
-func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer string) ([]byte, bool, string) {
+func (hp *HTTPProxy) resolveSessionID(r *http.Request) string {
+	if hp.Cfg.SessionID != "" {
+		return hp.Cfg.SessionID
+	}
+	if sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id")); sid != "" {
+		return sid
+	}
+	return r.RemoteAddr
+}
+
+func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer string, meta reqBridgeMeta) ([]byte, bool, string) {
 	ctx := telemetry.OCSFMCPContext{
 		EventType:       "mcp.tool_response",
 		Transport:       transport,
 		Direction:       "server->client",
 		ProtocolVersion: protoVer,
+		SessionID:       meta.sessionID,
+		TraceParent:     meta.traceParent,
+		Issuer:          meta.issuer,
+		Subject:         meta.subject,
+		AgentName:       hp.Cfg.AgentName,
 		Bytes:           len(body),
 	}
 	var violations []mcp2026.Violation
@@ -254,6 +408,10 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 		}
 	}
 
+	if hp.Cfg.StateHandleProtector != nil {
+		body = sealOutgoingStateHandles(body, hp.Cfg.StateHandleProtector, meta.issuer, meta.subject)
+	}
+
 	redacted, dlpV := guard.ScanAndRedactSecrets(body, hp.Cfg.RedactSecrets, hp.Cfg.EntropyThreshold)
 	violations = append(violations, dlpV...)
 	if len(dlpV) > 0 && hp.Cfg.RedactSecrets {
@@ -273,7 +431,10 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 
 func (hp *HTTPProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Violation) telemetry.OCSFEvent {
 	draft := telemetry.NewOCSFEvent(ctx, violations, nil)
-	matches := hp.Cfg.Sigma.Evaluate(draft.FlatFields())
+	var matches []telemetry.SigmaMatch
+	if hp.Cfg.Sigma != nil {
+		matches = hp.Cfg.Sigma.ObserveEvent(draft)
+	}
 	ev := telemetry.NewOCSFEvent(ctx, violations, matches)
 	_ = hp.Cfg.OCSF.Write(ev)
 	if hp.Cfg.OnEvent != nil {
@@ -337,11 +498,46 @@ func extractToolName(params json.RawMessage) string {
 	return ""
 }
 
-func replaceWithJSONRPCError(resp *http.Response, status int, msg string) error {
+func extractTargetURI(params json.RawMessage) string {
+	var p struct {
+		URI  string `json:"uri"`
+		Name string `json:"name"`
+	}
+	if json.Unmarshal(params, &p) == nil {
+		if p.URI != "" {
+			return p.URI
+		}
+		return p.Name
+	}
+	return ""
+}
+
+func countBatchItems(body []byte) (int, error) {
+	var items []json.RawMessage
+	if err := json.Unmarshal(body, &items); err != nil {
+		return 0, err
+	}
+	return len(items), nil
+}
+
+func writeJSONRPCHTTPStatus(w http.ResponseWriter, status, code int, msg string) {
 	errJSON, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"error": map[string]any{
-			"code":    -32003,
+			"code":    code,
+			"message": msg,
+		},
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(errJSON)
+}
+
+func replaceWithJSONRPCError(resp *http.Response, status, code int, msg string) error {
+	errJSON, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"error": map[string]any{
+			"code":    code,
 			"message": msg,
 		},
 	})
@@ -355,21 +551,30 @@ func replaceWithJSONRPCError(resp *http.Response, status int, msg string) error 
 	return nil
 }
 
+// sseInspectReader buffers full multi-line SSE frames (multiple data: lines terminated by a blank line)
+// before running inspectServerPayload, while bounding total stream and per-frame byte usage.
 type sseInspectReader struct {
-	src      io.ReadCloser
-	br       *bufio.Reader
-	hp       *HTTPProxy
-	protoVer string
-	pending  bytes.Buffer
-	eof      bool
+	src        io.ReadCloser
+	br         *bufio.Reader
+	hp         *HTTPProxy
+	protoVer   string
+	meta       reqBridgeMeta
+	pending    bytes.Buffer
+	otherLines [][]byte
+	dataLines  [][]byte
+	frameBytes int
+	totalBytes int64
+	eof        bool
+	terminated bool
 }
 
-func newSSEInspectReader(src io.ReadCloser, hp *HTTPProxy, protoVer string) *sseInspectReader {
+func newSSEInspectReader(src io.ReadCloser, hp *HTTPProxy, protoVer string, meta reqBridgeMeta) *sseInspectReader {
 	return &sseInspectReader{
 		src:      src,
 		br:       bufio.NewReaderSize(src, 64*1024),
 		hp:       hp,
 		protoVer: protoVer,
+		meta:     meta,
 	}
 }
 
@@ -377,24 +582,93 @@ func (sr *sseInspectReader) Read(p []byte) (int, error) {
 	if sr.pending.Len() > 0 {
 		return sr.pending.Read(p)
 	}
-	if sr.eof {
+	if sr.terminated || sr.eof {
 		return 0, io.EOF
 	}
-	line, err := sr.br.ReadBytes('\n')
-	if err != nil && err != io.EOF {
-		return 0, err
-	}
-	if err == io.EOF {
-		sr.eof = true
-		if len(line) == 0 {
+
+	maxStream := sr.hp.Cfg.effectiveMaxSSEBytes()
+	maxFrame := sr.hp.Cfg.effectiveMaxFrameBytes()
+
+	for {
+		line, err := sr.br.ReadBytes('\n')
+		sr.totalBytes += int64(len(line))
+		if sr.totalBytes > maxStream {
+			sr.emitSSEBudgetViolation(fmt.Sprintf("SSE stream exceeded %d bytes (GHSA-9w48-x22j-rrm7 guard)", maxStream))
+			sr.terminated = true
+			if sr.hp.Cfg.Enforce {
+				errObj, _ := json.Marshal(map[string]any{
+					"jsonrpc": "2.0",
+					"error":   map[string]any{"code": -32003, "message": "agenttap: SSE stream byte budget exceeded"},
+				})
+				sr.pending.WriteString("data: ")
+				sr.pending.Write(errObj)
+				sr.pending.WriteString("\n\n")
+				return sr.pending.Read(p)
+			}
 			return 0, io.EOF
 		}
+
+		if err != nil && err != io.EOF {
+			return 0, err
+		}
+
+		trimmed := bytes.TrimRight(line, "\r\n")
+		if len(trimmed) > 0 {
+			if bytes.HasPrefix(trimmed, []byte("data:")) {
+				val := bytes.TrimLeft(trimmed[5:], " \t")
+				sr.frameBytes += len(val) + 1
+				if sr.frameBytes > maxFrame {
+					sr.emitSSEBudgetViolation(fmt.Sprintf("SSE event frame exceeded %d bytes", maxFrame))
+					sr.dataLines = nil
+					sr.otherLines = nil
+					sr.frameBytes = 0
+					sr.terminated = true
+					if sr.hp.Cfg.Enforce {
+						errObj, _ := json.Marshal(map[string]any{
+							"jsonrpc": "2.0",
+							"error":   map[string]any{"code": -32003, "message": "agenttap: SSE frame byte budget exceeded"},
+						})
+						sr.pending.WriteString("data: ")
+						sr.pending.Write(errObj)
+						sr.pending.WriteString("\n\n")
+						return sr.pending.Read(p)
+					}
+					return 0, io.EOF
+				}
+				sr.dataLines = append(sr.dataLines, append([]byte(nil), val...))
+			} else {
+				sr.otherLines = append(sr.otherLines, append([]byte(nil), line...))
+			}
+		}
+
+		if len(trimmed) == 0 || err == io.EOF {
+			sr.flushBufferedEvent()
+			if err == io.EOF {
+				sr.eof = true
+			}
+			if sr.pending.Len() > 0 {
+				return sr.pending.Read(p)
+			}
+			if err == io.EOF {
+				return 0, io.EOF
+			}
+		}
 	}
-	trimmed := bytes.TrimRight(line, "\r\n")
-	if bytes.HasPrefix(trimmed, []byte("data:")) {
-		payload := bytes.TrimSpace(trimmed[5:])
-		if len(payload) > 0 && payload[0] == '{' {
-			out, blocked, blockMsg := sr.hp.inspectServerPayload(payload, "sse", sr.protoVer)
+}
+
+func (sr *sseInspectReader) flushBufferedEvent() {
+	if len(sr.otherLines) == 0 && len(sr.dataLines) == 0 {
+		sr.frameBytes = 0
+		return
+	}
+	for _, ol := range sr.otherLines {
+		sr.pending.Write(ol)
+	}
+	if len(sr.dataLines) > 0 {
+		assembled := bytes.Join(sr.dataLines, []byte("\n"))
+		trimPayload := bytes.TrimSpace(assembled)
+		if len(trimPayload) > 0 && trimPayload[0] == '{' {
+			out, blocked, blockMsg := sr.hp.inspectServerPayload(trimPayload, "sse", sr.protoVer, sr.meta)
 			if blocked {
 				errObj, _ := json.Marshal(map[string]any{
 					"jsonrpc": "2.0",
@@ -402,17 +676,45 @@ func (sr *sseInspectReader) Read(p []byte) (int, error) {
 				})
 				sr.pending.WriteString("data: ")
 				sr.pending.Write(errObj)
-				sr.pending.WriteByte('\n')
+				sr.pending.WriteString("\n\n")
 			} else {
-				sr.pending.WriteString("data: ")
-				sr.pending.Write(out)
+				for _, line := range bytes.Split(out, []byte("\n")) {
+					sr.pending.WriteString("data: ")
+					sr.pending.Write(line)
+					sr.pending.WriteByte('\n')
+				}
 				sr.pending.WriteByte('\n')
 			}
-			return sr.pending.Read(p)
+		} else {
+			for _, dl := range sr.dataLines {
+				sr.pending.WriteString("data: ")
+				sr.pending.Write(dl)
+				sr.pending.WriteByte('\n')
+			}
+			sr.pending.WriteByte('\n')
 		}
 	}
-	sr.pending.Write(line)
-	return sr.pending.Read(p)
+	sr.otherLines = nil
+	sr.dataLines = nil
+	sr.frameBytes = 0
+}
+
+func (sr *sseInspectReader) emitSSEBudgetViolation(detail string) {
+	v := mcp2026.Violation{
+		RuleID:   "MCP-OOM-001",
+		Severity: "CRITICAL",
+		Title:    "SSE Stream Memory Budget Exceeded",
+		Detail:   detail,
+	}
+	sr.hp.emit(telemetry.OCSFMCPContext{
+		EventType:   "mcp.http_response",
+		Transport:   "sse",
+		Direction:   "server->client",
+		SessionID:   sr.meta.sessionID,
+		TraceParent: sr.meta.traceParent,
+		Bytes:       int(sr.totalBytes),
+		Blocked:     sr.hp.Cfg.Enforce,
+	}, []mcp2026.Violation{v})
 }
 
 func (sr *sseInspectReader) Close() error { return sr.src.Close() }

@@ -1,0 +1,19 @@
+title: MCP Mutating SQL Attempt on Read-Only Declared Tool
+id: 1a2b3c4d-0008-4b11-9001-aabbccddeeff
+status: test
+description: Detects mutating SQL statements or stacked queries sent to an MCP tool marked with readOnlyHint true (CVE-2026-126199 pattern).
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    ai_capability.hint_contradiction: "true"
+  condition: selection
+falsepositives:
+  - None
+level: critical
+tags:
+  - attack.impact
+  - atlas.t0051

@@ -1,0 +1,19 @@
+title: MCP Cross-Server Toxic-Flow Sink Invocation
+id: 1a2b3c4d-0005-4b11-9001-aabbccddeeff
+status: test
+description: Detects invocations on external mutation or egress sinks within a session previously tainted by open-world or untrusted data.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-TAINT-001
+  condition: selection
+falsepositives:
+  - Explicitly exempted cross-server workflows after out-of-band confirmation
+level: critical
+tags:
+  - attack.exfiltration
+  - atlas.t0051

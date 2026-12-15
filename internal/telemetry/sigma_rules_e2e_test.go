@@ -14,8 +14,27 @@ func TestBundledSigmaRules_TruePositivesAndZeroFalsePositives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSigmaDir(%s): %v", rulesDir, err)
 	}
-	if len(eng.Rules) < 3 {
-		t.Fatalf("expected at least 3 bundled Sigma rules, got %d", len(eng.Rules))
+	if len(eng.Rules) < 18 {
+		t.Fatalf("expected at least 18 bundled Sigma rules, got %d", len(eng.Rules))
+	}
+
+	// Verify burst credential probing correlation rule fires on >=3 events in 60s window.
+	credEv := NewOCSFEvent(OCSFMCPContext{
+		EventType:    "mcp.tool_call",
+		Transport:    "stdio",
+		Direction:    "client->server",
+		Method:       "tools/call",
+		ToolName:     "read_file",
+		SessionID:    "burst-sess",
+		ArgumentsRaw: `{"path":"/home/user/.ssh/id_rsa"}`,
+	}, nil, nil)
+	for i := 0; i < 2; i++ {
+		if ms := eng.ObserveEvent(credEv); len(ms) != 1 {
+			t.Fatalf("expected only single-event match before threshold 3, got %+v", ms)
+		}
+	}
+	if ms := eng.ObserveEvent(credEv); len(ms) != 2 {
+		t.Fatalf("expected single-event + correlation hit at count=3, got %+v", ms)
 	}
 
 	// 1. Benign read_file call inside workspace -> 0 matches.

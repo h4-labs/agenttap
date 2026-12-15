@@ -11,9 +11,10 @@ import (
 	"github.com/h4-labs/agenttap/internal/guard"
 	"github.com/h4-labs/agenttap/internal/jsonrpc"
 	"github.com/h4-labs/agenttap/internal/mcp2026"
+	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
-// ProbeStdioTools spawns a local stdio MCP server, completes the MCP initialize handshake,
+// ProbeStdioTools spawns a local stdio MCP server, completes the MCP handshake (initialize or server/discover),
 // fetches all pages of tools/list, and returns the discovered tool definitions and negotiated
 // protocol version.
 func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guard.ToolDef, string, error) {
@@ -37,7 +38,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 
 	br := bufio.NewReaderSize(childOut, 64*1024)
 
-	// 1. Send initialize request.
+	// 1. Send initialize request (falling back to server/discover for pure 2026-07-28 servers).
 	initReq, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -47,7 +48,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 			"capabilities":    map[string]any{},
 			"clientInfo": map[string]any{
 				"name":    "agenttap",
-				"version": "2.0.0-dev",
+				"version": telemetry.ProductVersion,
 			},
 		},
 	})
@@ -62,7 +63,33 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 	var initResult struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
-	_ = json.Unmarshal(initResp.Result, &initResult)
+	if len(initResp.Error) > 0 {
+		discReq, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1001,
+			"method":  "server/discover",
+			"params": map[string]any{
+				"_meta": map[string]any{
+					"io.modelcontextprotocol/protocolVersion": mcp2026.ProtocolVersionStateless,
+					"io.modelcontextprotocol/clientInfo": map[string]any{
+						"name":    "agenttap",
+						"version": telemetry.ProductVersion,
+					},
+				},
+			},
+		})
+		if err := jsonrpc.WriteFrame(childIn, discReq, jsonrpc.FramingNDJSON); err != nil {
+			return nil, "", fmt.Errorf("write server/discover: %w", err)
+		}
+		if discResp, derr := readResponseForID(br, "1001"); derr == nil && len(discResp.Error) == 0 {
+			_ = json.Unmarshal(discResp.Result, &initResult)
+			if initResult.ProtocolVersion == "" {
+				initResult.ProtocolVersion = mcp2026.ProtocolVersionStateless
+			}
+		}
+	} else {
+		_ = json.Unmarshal(initResp.Result, &initResult)
+	}
 
 	// 2. Send notifications/initialized.
 	notif, _ := json.Marshal(map[string]any{

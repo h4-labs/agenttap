@@ -1,0 +1,19 @@
+title: MCP CLI Flag Injection in Path or Git Ref Arguments
+id: 1a2b3c4d-0007-4b11-9001-aabbccddeeff
+status: test
+description: Detects dash-prefixed CLI options injected into file, repository, or revision arguments (CVE-2025-68144 pattern).
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-ARG-FLAG-001
+  condition: selection
+falsepositives:
+  - None
+level: critical
+tags:
+  - attack.execution
+  - attack.t1059

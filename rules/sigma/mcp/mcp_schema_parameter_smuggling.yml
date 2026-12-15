@@ -1,0 +1,19 @@
+title: MCP Strict Schema Parameter Smuggling Blocked
+id: 1a2b3c4d-0016-4b11-9001-aabbccddeeff
+status: test
+description: Detects undeclared or schema-violating arguments passed in tools/call requests against pinned inputSchema definitions.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-ARG-SCHEMA-001
+  condition: selection
+falsepositives:
+  - MCP clients calling deprecated tool parameter names prior to server schema sync
+level: high
+tags:
+  - attack.defense_evasion
+  - atlas.t0051

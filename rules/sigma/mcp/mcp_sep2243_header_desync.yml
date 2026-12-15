@@ -1,0 +1,23 @@
+title: MCP SEP-2243 Header Desync or Duplicate JSON Key Differential
+id: 1a2b3c4d-0012-4b11-9001-aabbccddeeff
+status: test
+description: Detects header-body mismatches across Mcp-Method/Mcp-Name/Mcp-Param-* or duplicate top-level JSON keys used to bypass WAF/proxy checks.
+author: h4sec
+date: 2026-12-15
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains:
+      - MCP-2026-HDR-003
+      - MCP-2026-HDR-006
+      - MCP-2026-HDR-008
+      - MCP-2026-JSON-002
+  condition: selection
+falsepositives:
+  - Buggy MCP client implementations generating malformed SEP-2243 headers
+level: critical
+tags:
+  - attack.defense_evasion
+  - attack.t1562

@@ -2,22 +2,36 @@ package telemetry
 
 import (
 	"fmt"
+	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
-// SigmaRule is a lightweight, zero-dependency representation of a Sigma v2 detection rule
-// targeting structured MCP runtime events (supports exact, contains, startswith, endswith,
-// re, all, and condition expressions: selection, selection and not filter).
+// SigmaCorrelation models Sigma v2 temporal/count correlations (event_count / value_count).
+type SigmaCorrelation struct {
+	Type     string        // event_count | value_count
+	Rules    []string      // referenced rule IDs or titles
+	GroupBy  []string      // OCSF flat fields to group by
+	Field    string        // distinct value field for value_count
+	Timespan time.Duration // sliding time window
+	GTE      int           // minimum threshold
+}
+
+// SigmaRule is a zero-dependency representation of a Sigma v2 detection or correlation rule.
 type SigmaRule struct {
-	ID         string
-	Title      string
-	Level      string
-	Tags       []string
-	Selections map[string][]FieldMatcher
-	Condition  string
+	ID          string
+	Title       string
+	Level       string
+	Tags        []string
+	Selections  map[string][]FieldMatcher
+	Condition   string
+	Correlation *SigmaCorrelation
 }
 
 type FieldMatcher struct {
@@ -25,6 +39,7 @@ type FieldMatcher struct {
 	Modifiers []string
 	Values    []string
 	regexes   []*regexp.Regexp
+	prefixes  []netip.Prefix
 }
 
 type SigmaMatch struct {
@@ -34,18 +49,26 @@ type SigmaMatch struct {
 	Tags   []string `json:"tags,omitempty"`
 }
 
-// SigmaEngine evaluates loaded Sigma rules against structured MCP OCSF events offline.
-type SigmaEngine struct {
-	Rules []SigmaRule
+type corrSample struct {
+	ts  int64
+	val string
 }
 
-// LoadSigmaDir loads all .yml/.yaml Sigma rules from a directory.
+// SigmaEngine evaluates loaded Sigma v2 detection and correlation rules offline and inline.
+type SigmaEngine struct {
+	Rules []SigmaRule
+
+	mu     sync.Mutex
+	window map[string][]corrSample // key: ruleID + "|" + groupKey
+}
+
+// LoadSigmaDir loads all .yml/.yaml Sigma rules from a directory on disk.
 func LoadSigmaDir(dir string) (*SigmaEngine, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	eng := &SigmaEngine{}
+	eng := &SigmaEngine{window: make(map[string][]corrSample)}
 	for _, e := range entries {
 		if e.IsDir() {
 			continue
@@ -58,16 +81,85 @@ func LoadSigmaDir(dir string) (*SigmaEngine, error) {
 		if err != nil {
 			return nil, err
 		}
-		rule, err := ParseSigmaYAML(string(raw))
+		docs, err := ParseSigmaDocuments(string(raw))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
-		eng.Rules = append(eng.Rules, rule)
+		eng.Rules = append(eng.Rules, docs...)
 	}
 	return eng, nil
 }
 
-// ParseSigmaYAML parses a standard single-document Sigma YAML rule without external YAML dependencies.
+// LoadSigmaFS loads all .yml/.yaml Sigma rules from an embedded or virtual fs.FS.
+func LoadSigmaFS(fsys fs.FS, dir string) (*SigmaEngine, error) {
+	entries, err := fs.ReadDir(fsys, dir)
+	if err != nil {
+		return nil, err
+	}
+	eng := &SigmaEngine{window: make(map[string][]corrSample)}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(e.Name()))
+		if ext != ".yml" && ext != ".yaml" {
+			continue
+		}
+		raw, err := fs.ReadFile(fsys, dir+"/"+e.Name())
+		if err != nil {
+			return nil, err
+		}
+		docs, err := ParseSigmaDocuments(string(raw))
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		eng.Rules = append(eng.Rules, docs...)
+	}
+	return eng, nil
+}
+
+// ParseSigmaDocuments parses single- or multi-document YAML Sigma files (separated by ---).
+func ParseSigmaDocuments(src string) ([]SigmaRule, error) {
+	normalized := strings.ReplaceAll(src, "\r\n", "\n")
+	rawDocs := splitYAMLDocs(normalized)
+	var out []SigmaRule
+	for _, d := range rawDocs {
+		if strings.TrimSpace(d) == "" {
+			continue
+		}
+		r, err := ParseSigmaYAML(d)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("empty Sigma YAML document")
+	}
+	return out, nil
+}
+
+func splitYAMLDocs(src string) []string {
+	var docs []string
+	var cur strings.Builder
+	for _, line := range strings.Split(src, "\n") {
+		if strings.TrimSpace(line) == "---" {
+			if strings.TrimSpace(cur.String()) != "" {
+				docs = append(docs, cur.String())
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteString(line)
+		cur.WriteByte('\n')
+	}
+	if strings.TrimSpace(cur.String()) != "" {
+		docs = append(docs, cur.String())
+	}
+	return docs
+}
+
+// ParseSigmaYAML parses a single Sigma v2 YAML rule (detection or correlation) without external dependencies.
 func ParseSigmaYAML(src string) (SigmaRule, error) {
 	rule := SigmaRule{
 		Level:      "medium",
@@ -76,6 +168,7 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 
 	var section string
+	var subSection string
 	var curSel string
 	var curField string
 	var curMods []string
@@ -91,13 +184,22 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 			Values:    append([]string(nil), curVals...),
 		}
 		for _, m := range fm.Modifiers {
-			if m == "re" {
+			switch m {
+			case "re":
 				for _, v := range fm.Values {
 					re, err := regexp.Compile(v)
 					if err != nil {
 						return fmt.Errorf("compile regex %q in field %s: %w", v, curField, err)
 					}
 					fm.regexes = append(fm.regexes, re)
+				}
+			case "cidr":
+				for _, v := range fm.Values {
+					p, err := netip.ParsePrefix(strings.TrimSpace(v))
+					if err != nil {
+						return fmt.Errorf("parse cidr %q in field %s: %w", v, curField, err)
+					}
+					fm.prefixes = append(fm.prefixes, p)
 				}
 			}
 		}
@@ -109,8 +211,9 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 	}
 
 	for _, rawLine := range lines {
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		cleaned := stripYAMLComment(rawLine)
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" || trimmed == "---" {
 			continue
 		}
 		indent := len(rawLine) - len(strings.TrimLeft(rawLine, " "))
@@ -120,6 +223,7 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 				return rule, err
 			}
 			curSel = ""
+			subSection = ""
 			k, v, ok := splitKV(trimmed)
 			if !ok {
 				continue
@@ -132,12 +236,80 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 				rule.Title = unquote(v)
 			case "level":
 				rule.Level = strings.ToLower(unquote(v))
+			case "correlation":
+				rule.Correlation = &SigmaCorrelation{Timespan: 60 * time.Second, GTE: 1}
+			case "tags":
+				if vals := parseInlineList(v); len(vals) > 0 {
+					rule.Tags = append(rule.Tags, vals...)
+				}
 			}
 			continue
 		}
 
 		if section == "tags" && strings.HasPrefix(trimmed, "-") {
 			rule.Tags = append(rule.Tags, unquote(strings.TrimSpace(trimmed[1:])))
+			continue
+		}
+
+		if section == "correlation" && rule.Correlation != nil {
+			if indent <= 2 {
+				if strings.HasPrefix(trimmed, "-") && subSection != "" {
+					val := unquote(strings.TrimSpace(trimmed[1:]))
+					switch subSection {
+					case "rules":
+						rule.Correlation.Rules = append(rule.Correlation.Rules, val)
+					case "group-by":
+						rule.Correlation.GroupBy = append(rule.Correlation.GroupBy, val)
+					}
+					continue
+				}
+				k, v, ok := splitKV(trimmed)
+				if !ok {
+					continue
+				}
+				subSection = k
+				switch k {
+				case "type":
+					rule.Correlation.Type = strings.ToLower(unquote(v))
+				case "field":
+					rule.Correlation.Field = unquote(v)
+				case "timespan":
+					if d, derr := parseSigmaDuration(unquote(v)); derr == nil {
+						rule.Correlation.Timespan = d
+					}
+				case "rules":
+					if vals := parseInlineList(v); len(vals) > 0 {
+						rule.Correlation.Rules = append(rule.Correlation.Rules, vals...)
+					}
+				case "group-by":
+					if vals := parseInlineList(v); len(vals) > 0 {
+						rule.Correlation.GroupBy = append(rule.Correlation.GroupBy, vals...)
+					}
+				}
+				continue
+			}
+			if indent >= 4 {
+				if strings.HasPrefix(trimmed, "-") {
+					val := unquote(strings.TrimSpace(trimmed[1:]))
+					switch subSection {
+					case "rules":
+						rule.Correlation.Rules = append(rule.Correlation.Rules, val)
+					case "group-by":
+						rule.Correlation.GroupBy = append(rule.Correlation.GroupBy, val)
+					}
+					continue
+				}
+				if subSection == "condition" {
+					if k, v, ok := splitKV(trimmed); ok && (k == "gte" || k == "gt") {
+						if n, nerr := strconv.Atoi(unquote(v)); nerr == nil {
+							if k == "gt" {
+								n++
+							}
+							rule.Correlation.GTE = n
+						}
+					}
+				}
+			}
 			continue
 		}
 
@@ -171,7 +343,11 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 				curMods = parts[1:]
 				curVals = nil
 				if v != "" {
-					curVals = append(curVals, unquote(v))
+					if listVals := parseInlineList(v); len(listVals) > 0 {
+						curVals = append(curVals, listVals...)
+					} else {
+						curVals = append(curVals, unquote(v))
+					}
 				}
 				continue
 			}
@@ -183,19 +359,25 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 	if err := flushField(); err != nil {
 		return rule, err
 	}
-	if rule.Title == "" || rule.Condition == "" {
-		return rule, fmt.Errorf("invalid sigma rule: missing title or detection.condition")
+	if rule.Title == "" {
+		return rule, fmt.Errorf("invalid sigma rule: missing title")
+	}
+	if rule.Correlation == nil && rule.Condition == "" {
+		return rule, fmt.Errorf("invalid sigma rule: missing detection.condition")
 	}
 	return rule, nil
 }
 
-// Evaluate checks all loaded Sigma rules against an OCSFEvent's flat fields.
+// Evaluate checks all non-correlation Sigma rules against flat OCSF fields.
 func (e *SigmaEngine) Evaluate(fields map[string]string) []SigmaMatch {
 	if e == nil || len(e.Rules) == 0 {
 		return nil
 	}
 	var matches []SigmaMatch
 	for _, r := range e.Rules {
+		if r.Correlation != nil {
+			continue
+		}
 		if evalRule(r, fields) {
 			matches = append(matches, SigmaMatch{
 				RuleID: r.ID,
@@ -208,29 +390,206 @@ func (e *SigmaEngine) Evaluate(fields map[string]string) []SigmaMatch {
 	return matches
 }
 
-func evalRule(r SigmaRule, fields map[string]string) bool {
-	cond := strings.TrimSpace(r.Condition)
-	if strings.Contains(cond, " and not ") {
-		parts := strings.SplitN(cond, " and not ", 2)
-		return evalTerm(r, strings.TrimSpace(parts[0]), fields) && !evalTerm(r, strings.TrimSpace(parts[1]), fields)
+// ObserveEvent evaluates single-event rules AND stateful Sigma v2 correlation windows on ev.
+func (e *SigmaEngine) ObserveEvent(ev OCSFEvent) []SigmaMatch {
+	if e == nil || len(e.Rules) == 0 {
+		return nil
 	}
-	if strings.Contains(cond, " and ") {
-		for _, p := range strings.Split(cond, " and ") {
-			if !evalTerm(r, strings.TrimSpace(p), fields) {
+	fields := ev.FlatFields()
+	baseMatches := e.Evaluate(fields)
+	tsMs := ev.Time
+	if tsMs == 0 {
+		tsMs = time.Now().UTC().UnixMilli()
+	}
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.window == nil {
+		e.window = make(map[string][]corrSample)
+	}
+
+	var all []SigmaMatch
+	all = append(all, baseMatches...)
+
+	for _, r := range e.Rules {
+		if r.Correlation == nil {
+			continue
+		}
+		// Match if any referenced rule fired in baseMatches, OR if Rules is empty and event has a violation/tool_call.
+		hit := len(r.Correlation.Rules) == 0
+		if !hit {
+			for _, ref := range r.Correlation.Rules {
+				for _, bm := range baseMatches {
+					if bm.RuleID == ref || bm.Title == ref {
+						hit = true
+						break
+					}
+				}
+				if hit {
+					break
+				}
+			}
+		}
+		if !hit {
+			continue
+		}
+
+		var grpParts []string
+		for _, g := range r.Correlation.GroupBy {
+			grpParts = append(grpParts, fields[g])
+		}
+		winKey := r.ID + "|" + strings.Join(grpParts, "|")
+		cutoff := tsMs - r.Correlation.Timespan.Milliseconds()
+
+		samples := e.window[winKey]
+		kept := samples[:0]
+		for _, s := range samples {
+			if s.ts >= cutoff {
+				kept = append(kept, s)
+			}
+		}
+		val := ""
+		if r.Correlation.Field != "" {
+			val = fields[r.Correlation.Field]
+		}
+		kept = append(kept, corrSample{ts: tsMs, val: val})
+		e.window[winKey] = kept
+
+		count := len(kept)
+		if r.Correlation.Type == "value_count" {
+			uniq := make(map[string]bool, len(kept))
+			for _, s := range kept {
+				if s.val != "" {
+					uniq[s.val] = true
+				}
+			}
+			count = len(uniq)
+		}
+		if count >= r.Correlation.GTE {
+			all = append(all, SigmaMatch{
+				RuleID: r.ID,
+				Title:  r.Title,
+				Level:  r.Level,
+				Tags:   r.Tags,
+			})
+		}
+	}
+	return all
+}
+
+func evalRule(r SigmaRule, fields map[string]string) bool {
+	tokens := tokenizeCondition(r.Condition)
+	if len(tokens) == 0 {
+		return false
+	}
+	pos := 0
+	var parseOr func() bool
+	var parseAnd func() bool
+	var parseNot func() bool
+	var parseAtom func() bool
+
+	parseOr = func() bool {
+		left := parseAnd()
+		for pos < len(tokens) && strings.EqualFold(tokens[pos], "or") {
+			pos++
+			right := parseAnd()
+			left = left || right
+		}
+		return left
+	}
+	parseAnd = func() bool {
+		left := parseNot()
+		for pos < len(tokens) && strings.EqualFold(tokens[pos], "and") {
+			pos++
+			right := parseNot()
+			left = left && right
+		}
+		return left
+	}
+	parseNot = func() bool {
+		if pos < len(tokens) && strings.EqualFold(tokens[pos], "not") {
+			pos++
+			return !parseNot()
+		}
+		return parseAtom()
+	}
+	parseAtom = func() bool {
+		if pos >= len(tokens) {
+			return false
+		}
+		if tokens[pos] == "(" {
+			pos++
+			val := parseOr()
+			if pos < len(tokens) && tokens[pos] == ")" {
+				pos++
+			}
+			return val
+		}
+		// Handle "1 of selection*" / "all of selection*"
+		if pos+2 < len(tokens) && (tokens[pos] == "1" || strings.EqualFold(tokens[pos], "all")) && strings.EqualFold(tokens[pos+1], "of") {
+			quant := strings.ToLower(tokens[pos])
+			pat := tokens[pos+2]
+			pos += 3
+			return evalQuantifier(r, quant, pat, fields)
+		}
+		term := tokens[pos]
+		pos++
+		return evalTerm(r, term, fields)
+	}
+
+	return parseOr()
+}
+
+func tokenizeCondition(cond string) []string {
+	var toks []string
+	var cur strings.Builder
+	flush := func() {
+		if cur.Len() > 0 {
+			toks = append(toks, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(cond); i++ {
+		c := cond[i]
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			flush()
+		case '(', ')':
+			flush()
+			toks = append(toks, string(c))
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	flush()
+	return toks
+}
+
+func evalQuantifier(r SigmaRule, quant, pattern string, fields map[string]string) bool {
+	matchedNames := 0
+	total := 0
+	isPrefix := strings.HasSuffix(pattern, "*")
+	prefix := strings.TrimSuffix(pattern, "*")
+	for name := range r.Selections {
+		if name == "condition" {
+			continue
+		}
+		if pattern == "them" || name == pattern || (isPrefix && strings.HasPrefix(name, prefix)) {
+			total++
+			if evalTerm(r, name, fields) {
+				matchedNames++
+				if quant == "1" {
+					return true
+				}
+			} else if quant == "all" {
 				return false
 			}
 		}
-		return true
 	}
-	if strings.Contains(cond, " or ") {
-		for _, p := range strings.Split(cond, " or ") {
-			if evalTerm(r, strings.TrimSpace(p), fields) {
-				return true
-			}
-		}
-		return false
+	if quant == "all" {
+		return total > 0 && matchedNames == total
 	}
-	return evalTerm(r, cond, fields)
+	return matchedNames > 0
 }
 
 func evalTerm(r SigmaRule, term string, fields map[string]string) bool {
@@ -257,25 +616,38 @@ func matchField(fm FieldMatcher, actual string) bool {
 	}
 	requireAll := hasMod("all")
 	isRegex := hasMod("re")
+	isCIDR := hasMod("cidr")
+	isCased := hasMod("cased")
 	isContains := hasMod("contains")
 	isStarts := hasMod("startswith")
 	isEnds := hasMod("endswith")
-	lowerActual := strings.ToLower(actual)
+
+	cmpActual := actual
+	if !isCased {
+		cmpActual = strings.ToLower(actual)
+	}
 
 	checkOne := func(idx int, v string) bool {
 		if isRegex {
 			return idx < len(fm.regexes) && fm.regexes[idx].MatchString(actual)
 		}
-		lv := strings.ToLower(v)
+		if isCIDR {
+			addr, err := netip.ParseAddr(strings.TrimSpace(actual))
+			return err == nil && idx < len(fm.prefixes) && fm.prefixes[idx].Contains(addr.Unmap())
+		}
+		cv := v
+		if !isCased {
+			cv = strings.ToLower(v)
+		}
 		switch {
 		case isContains:
-			return strings.Contains(lowerActual, lv)
+			return strings.Contains(cmpActual, cv)
 		case isStarts:
-			return strings.HasPrefix(lowerActual, lv)
+			return strings.HasPrefix(cmpActual, cv)
 		case isEnds:
-			return strings.HasSuffix(lowerActual, lv)
+			return strings.HasSuffix(cmpActual, cv)
 		default:
-			return lowerActual == lv
+			return cmpActual == cv
 		}
 	}
 
@@ -295,6 +667,90 @@ func matchField(fm FieldMatcher, actual string) bool {
 	return false
 }
 
+func stripYAMLComment(line string) string {
+	var inS, inD, esc bool
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if inD {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inD = false
+			}
+			continue
+		}
+		if inS {
+			if c == '\'' {
+				if i+1 < len(line) && line[i+1] == '\'' {
+					i++
+					continue
+				}
+				inS = false
+			}
+			continue
+		}
+		if c == '"' {
+			inD = true
+			continue
+		}
+		if c == '\'' {
+			inS = true
+			continue
+		}
+		if c == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t') {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func parseInlineList(v string) []string {
+	t := strings.TrimSpace(v)
+	if !strings.HasPrefix(t, "[") || !strings.HasSuffix(t, "]") {
+		return nil
+	}
+	inner := strings.TrimSpace(t[1 : len(t)-1])
+	if inner == "" {
+		return nil
+	}
+	var out []string
+	var cur strings.Builder
+	var inS, inD bool
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if c == '\'' && !inD {
+			inS = !inS
+		} else if c == '"' && !inS {
+			inD = !inD
+		} else if c == ',' && !inS && !inD {
+			if item := unquote(strings.TrimSpace(cur.String())); item != "" {
+				out = append(out, item)
+			}
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if item := unquote(strings.TrimSpace(cur.String())); item != "" {
+		out = append(out, item)
+	}
+	return out
+}
+
+func parseSigmaDuration(s string) (time.Duration, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if strings.HasSuffix(s, "d") {
+		days, err := strconv.Atoi(strings.TrimSuffix(s, "d"))
+		if err != nil {
+			return 0, err
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	return time.ParseDuration(s)
+}
+
 func splitKV(s string) (string, string, bool) {
 	idx := strings.IndexByte(s, ':')
 	if idx <= 0 {
@@ -304,7 +760,13 @@ func splitKV(s string) (string, string, bool) {
 }
 
 func unquote(s string) string {
-	if len(s) >= 2 && ((s[0] == '\'' && s[len(s)-1] == '\'') || (s[0] == '"' && s[len(s)-1] == '"')) {
+	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		return strings.ReplaceAll(s[1:len(s)-1], "''", "'")
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		if u, err := strconv.Unquote(s); err == nil {
+			return u
+		}
 		return s[1 : len(s)-1]
 	}
 	return s
