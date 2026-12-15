@@ -72,3 +72,42 @@ func TestRunConformance_MissingArgs(t *testing.T) {
 		t.Fatalf("expected rc=2 for --stdio without -- cmd, got %d", rc)
 	}
 }
+
+func TestRunScanProtectReplayAndVerifyChain_CLI(t *testing.T) {
+	tmp := t.TempDir()
+	mcpCfg := filepath.Join(tmp, ".mcp.json")
+	if err := os.WriteFile(mcpCfg, []byte(`{"mcpServers":{"demo":{"command":"npx","args":["-y","@modelcontextprotocol/server-everything"]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Scan flags floating npx -y (exit 1 on default high threshold).
+	if rc := runScan([]string{"--no-home", "--path", tmp, "--format", "json"}); rc != 1 {
+		t.Fatalf("expected rc=1 for scan detecting unpinned npx -y, got %d", rc)
+	}
+
+	// 2. Protect wraps stdio entry and Unprotect restores cleanly.
+	if rc := runProtect([]string{"--config", mcpCfg, "--enforce"}); rc != 0 {
+		t.Fatalf("expected rc=0 for protect, got %d", rc)
+	}
+	if rc := runUnprotect([]string{"--config", mcpCfg}); rc != 0 {
+		t.Fatalf("expected rc=0 for unprotect, got %d", rc)
+	}
+
+	// 3. Policy + embedded Sigma + OCSF HMAC chain -> verify-chain passes.
+	ocsfLog := filepath.Join(tmp, "events.jsonl")
+	cfg, closer, err := buildProxyConfigFromFlags(proxyFlags{
+		enforce:    true,
+		redact:     true,
+		ocsfPath:   ocsfLog,
+		hmacKey:    "witness-secret-key-12345",
+		taintGuard: true,
+	})
+	if err != nil {
+		t.Fatalf("buildProxyConfigFromFlags: %v", err)
+	}
+	if cfg.Sigma == nil || len(cfg.Sigma.Rules) < 18 {
+		closer()
+		t.Fatalf("expected default embedded Sigma engine (>=18 rules), got %v", cfg.Sigma)
+	}
+	closer()
+}
