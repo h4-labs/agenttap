@@ -43,16 +43,14 @@ func ValidateStreamableRequest(req *http.Request, body []byte) []Violation {
 
 	if req.Method == http.MethodPost {
 		ct := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Type")))
-		if ct != "" {
-			mediaType := strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
-			if mediaType != "application/json" {
-				out = append(out, Violation{
-					RuleID:   "MCP-2026-CT-001",
-					Severity: "CRITICAL",
-					Title:    "Disallowed Content-Type on MCP POST Request",
-					Detail:   fmt.Sprintf("POST Content-Type %q must be application/json (prevents text/plain CSRF)", mediaType),
-				})
-			}
+		mediaType := strings.TrimSpace(strings.SplitN(ct, ";", 2)[0])
+		if mediaType != "application/json" {
+			out = append(out, Violation{
+				RuleID:   "MCP-2026-CT-001",
+				Severity: "CRITICAL",
+				Title:    "Disallowed or Missing Content-Type on MCP POST Request",
+				Detail:   fmt.Sprintf("POST Content-Type %q must be application/json (prevents text/plain CSRF)", mediaType),
+			})
 		}
 	}
 
@@ -437,4 +435,18 @@ func parseStrictTopObject(data []byte) (map[string]json.RawMessage, []string, er
 		return nil, nil, err
 	}
 	return out, dups, nil
+}
+
+// HeaderMismatchErrorCode is the JSON-RPC error code mandated by SEP-2243 on Mcp-Method/Mcp-Name mismatch.
+const HeaderMismatchErrorCode = -32020
+
+// HasHeaderMismatch reports whether any violation represents a SEP-2243 header mismatch or missing header.
+func HasHeaderMismatch(vs []Violation) bool {
+	for _, v := range vs {
+		switch v.RuleID {
+		case "MCP-2026-HDR-002", "MCP-2026-HDR-003", "MCP-2026-HDR-004", "MCP-2026-HDR-006", "MCP-2026-HDR-008":
+			return true
+		}
+	}
+	return false
 }

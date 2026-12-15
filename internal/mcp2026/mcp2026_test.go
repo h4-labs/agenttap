@@ -66,6 +66,13 @@ func TestValidateStreamableRequest_AttackVectors(t *testing.T) {
 			wantRule: "MCP-2026-CT-001",
 		},
 		{
+			name:     "empty Content-Type on POST rejected",
+			ct:       "",
+			headers:  map[string][]string{HeaderProtocolVersion: {ProtocolVersionStateless}, HeaderMethod: {"ping"}},
+			body:     `{"jsonrpc":"2.0","id":1,"method":"ping"}`,
+			wantRule: "MCP-2026-CT-001",
+		},
+		{
 			name:     "Mcp-Method mismatch",
 			ct:       "application/json",
 			headers:  map[string][]string{HeaderProtocolVersion: {ProtocolVersionStateless}, HeaderMethod: {"tools/list"}},
@@ -192,6 +199,16 @@ func TestAuditCIMDURLAndOAuthBinding(t *testing.T) {
 	// Trailing slash must fail RFC 9207 exact comparison (no normalization).
 	if vs := ValidateOAuthIssuerAndAudience("https://auth.example.org", "https://auth.example.org/", "https://mcp.example.org/mcp", []string{"https://other.example.org"}); !hasRule(vs, "MCP-OAUTH-001") || !hasRule(vs, "MCP-OAUTH-002") {
 		t.Fatalf("expected both RFC 9207 and RFC 8707 violations, got %+v", vs)
+	}
+
+	// Missing Bearer header when required must fail closed.
+	if _, vs := InspectBearerHeader("", "https://auth.example.org", "https://mcp.example.org", true); !hasRule(vs, "MCP-OAUTH-003") {
+		t.Fatalf("expected MCP-OAUTH-003 for missing bearer header, got %+v", vs)
+	}
+	jwtPayload := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://auth.example.org","sub":"alice","aud":"https://mcp.example.org"}`))
+	claims, vs := InspectBearerHeader("Bearer hdr."+jwtPayload+".sig", "https://auth.example.org", "https://mcp.example.org", true)
+	if len(vs) != 0 || claims.Subject != "alice" || claims.Issuer != "https://auth.example.org" {
+		t.Fatalf("expected clean Bearer JWT validation, got claims=%+v vs=%+v", claims, vs)
 	}
 }
 

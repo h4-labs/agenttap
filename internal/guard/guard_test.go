@@ -86,4 +86,17 @@ func TestSchemaPinAndDLP(t *testing.T) {
 	if len(dlpV) == 0 || dlpV[0].RuleID != "DLP-ENTROPY-001" || !strings.Contains(string(out), "[REDACTED:DLP-ENTROPY-001]") {
 		t.Fatalf("expected DLP-ENTROPY-001 redaction, got vs=%+v out=%s", dlpV, string(out))
 	}
+
+	// Escaped Unicode inside JSON must be detected, redacted, and still valid JSON.
+	escaped := []byte(`{"msg":"token \u0041KIAIOSFODNN7EXAMPLE","api_key":"\u0078K9#mP2$vL8@qR5!wZ3^nB7&tY4*uF6"}`)
+	outEsc, escV := ScanAndRedactSecrets(escaped, true, 4.5)
+	if len(escV) < 2 {
+		t.Fatalf("expected >=2 DLP findings for unicode-escaped secrets, got %+v", escV)
+	}
+	if !json.Valid(outEsc) {
+		t.Fatalf("expected valid JSON after redaction, got %s", string(outEsc))
+	}
+	if strings.Contains(string(outEsc), "IOSFODNN7EXAMPLE") || strings.Contains(string(outEsc), "wZ3^nB7") {
+		t.Fatalf("expected unicode-escaped secrets to be scrubbed, got %s", string(outEsc))
+	}
 }

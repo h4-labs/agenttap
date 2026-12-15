@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
@@ -25,80 +27,231 @@ var secretRules = []secretRule{
 	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
 }
 
-var reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
+var (
+	reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
+	reSensitiveKeyName = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|password|secret)`)
+)
 
 // ScanAndRedactSecrets detects structured credentials and contextual high-entropy secrets
-// (decoding JSON \uXXXX escapes as well) and optionally redacts them in flight.
+// (including JSON \uXXXX-escaped strings) and optionally redacts them in flight while preserving valid JSON.
 func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64) ([]byte, []mcp2026.Violation) {
+	if len(payload) == 0 {
+		return payload, nil
+	}
 	text := string(payload)
-	scanView := strings.Join(ExtractJSONStrings(payload), "\n")
-	if scanView == "" {
-		scanView = text
+	hasUnicodeEscape := bytes.Contains(payload, []byte(`\u`))
+	scanView := text
+	if hasUnicodeEscape {
+		if sv := strings.Join(ExtractJSONStrings(payload), "\n"); sv != "" {
+			scanView = sv
+		}
 	}
 
 	var out []mcp2026.Violation
-	modified := text
 	matchedVals := make(map[string]bool)
+	recordMatch := func(r secretRule, m string) {
+		matchedVals[m] = true
+		out = append(out, mcp2026.Violation{
+			RuleID:   r.id,
+			Severity: r.severity,
+			Title:    fmt.Sprintf("%s Detected in Wire Traffic", r.name),
+			Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f)", maskPreview(m), len(m), ShannonEntropy(m)),
+		})
+	}
+
+	sources := []string{text}
+	if scanView != text {
+		sources = append(sources, scanView)
+	}
 
 	for _, r := range secretRules {
-		matches := r.re.FindAllString(text, -1)
-		if len(matches) == 0 && scanView != text {
-			matches = r.re.FindAllString(scanView, -1)
-		}
 		seen := make(map[string]bool)
-		for _, m := range matches {
-			if seen[m] {
-				continue
+		for _, source := range sources {
+			for _, m := range r.re.FindAllString(source, -1) {
+				if seen[m] {
+					continue
+				}
+				seen[m] = true
+				recordMatch(r, m)
 			}
-			seen[m] = true
-			matchedVals[m] = true
-			out = append(out, mcp2026.Violation{
-				RuleID:   r.id,
-				Severity: r.severity,
-				Title:    fmt.Sprintf("%s Detected in Wire Traffic", r.name),
-				Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f)", maskPreview(m), len(m), ShannonEntropy(m)),
-			})
-		}
-		if redact && len(matches) > 0 {
-			modified = r.re.ReplaceAllString(modified, fmt.Sprintf("[REDACTED:%s]", r.id))
 		}
 	}
 
+	seenEnt := make(map[string]bool)
 	if entropyThreshold > 0 {
-		seenEnt := make(map[string]bool)
-		candidates := reSecretAssignment.FindAllStringSubmatch(text, -1)
-		if scanView != text {
-			candidates = append(candidates, reSecretAssignment.FindAllStringSubmatch(scanView, -1)...)
-		}
-		for _, sm := range candidates {
-			if len(sm) < 2 {
-				continue
-			}
-			val := sm[1]
-			if matchedVals[val] || seenEnt[val] || strings.HasPrefix(val, "[REDACTED:") {
-				continue
-			}
-			ent := ShannonEntropy(val)
-			if ent < entropyThreshold {
-				continue
-			}
-			seenEnt[val] = true
-			out = append(out, mcp2026.Violation{
-				RuleID:   "DLP-ENTROPY-001",
-				Severity: "HIGH",
-				Title:    "High-Entropy Credential Assignment Detected",
-				Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(val), len(val), ent, entropyThreshold),
-			})
-			if redact {
-				modified = strings.ReplaceAll(modified, val, "[REDACTED:DLP-ENTROPY-001]")
+		for _, source := range sources {
+			for _, sm := range reSecretAssignment.FindAllStringSubmatch(source, -1) {
+				if len(sm) < 2 {
+					continue
+				}
+				val := sm[1]
+				if matchedVals[val] || seenEnt[val] || strings.HasPrefix(val, "[REDACTED:") {
+					continue
+				}
+				ent := ShannonEntropy(val)
+				if ent < entropyThreshold {
+					continue
+				}
+				seenEnt[val] = true
+				out = append(out, mcp2026.Violation{
+					RuleID:   "DLP-ENTROPY-001",
+					Severity: "HIGH",
+					Title:    "High-Entropy Credential Assignment Detected",
+					Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(val), len(val), ent, entropyThreshold),
+				})
 			}
 		}
 	}
 
-	if redact && modified != text {
-		return []byte(modified), out
+	current := payload
+	changedAny := false
+	if redact && len(out) > 0 {
+		if redactedJSON, changed, ok := redactJSONPayload(current, matchedVals, seenEnt, entropyThreshold); ok && changed {
+			current = redactedJSON
+			changedAny = true
+		} else {
+			modified := redactPlainString(text, matchedVals, seenEnt, entropyThreshold)
+			if modified != text {
+				current = []byte(modified)
+				changedAny = true
+			}
+		}
+	}
+
+	if hasUnicodeEscape {
+		if doc, changed, vExtra, ok := inspectStructuredJSON(current, redact, matchedVals, seenEnt, entropyThreshold); ok {
+			out = append(out, vExtra...)
+			if redact && changed {
+				current = doc
+				changedAny = true
+			}
+		}
+	}
+
+	if redact && changedAny {
+		return current, out
 	}
 	return payload, out
+}
+
+func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map[string]bool, entropyThreshold float64) ([]byte, bool, []mcp2026.Violation, bool) {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return nil, false, nil, false
+	}
+	var extra []mcp2026.Violation
+	changed := false
+
+	var walk func(key string, v any) any
+	walk = func(key string, v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				x[k] = walk(k, child)
+			}
+			return x
+		case []any:
+			for i, child := range x {
+				x[i] = walk(key, child)
+			}
+			return x
+		case string:
+			updated := x
+			if entropyThreshold > 0 && reSensitiveKeyName.MatchString(key) && len(updated) >= 24 && !strings.HasPrefix(updated, "[REDACTED:") {
+				if !matchedVals[updated] && !seenEnt[updated] {
+					if ent := ShannonEntropy(updated); ent >= entropyThreshold {
+						seenEnt[updated] = true
+						extra = append(extra, mcp2026.Violation{
+							RuleID:   "DLP-ENTROPY-001",
+							Severity: "HIGH",
+							Title:    "High-Entropy Credential Assignment Detected",
+							Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(updated), len(updated), ent, entropyThreshold),
+						})
+					}
+				}
+				if redact && seenEnt[updated] {
+					updated = "[REDACTED:DLP-ENTROPY-001]"
+					changed = true
+				}
+			}
+			return updated
+		default:
+			return v
+		}
+	}
+	root = walk("", root)
+	if len(extra) == 0 {
+		return nil, false, nil, true
+	}
+	if redact && changed {
+		b, err := json.Marshal(root)
+		if err == nil {
+			return b, true, extra, true
+		}
+	}
+	return nil, false, extra, true
+}
+
+func redactJSONPayload(payload []byte, matchedVals, seenEnt map[string]bool, entropyThreshold float64) ([]byte, bool, bool) {
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	var root any
+	if err := dec.Decode(&root); err != nil {
+		return nil, false, false
+	}
+	changed := false
+	var walk func(key string, v any) any
+	walk = func(key string, v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				x[k] = walk(k, child)
+			}
+			return x
+		case []any:
+			for i, child := range x {
+				x[i] = walk(key, child)
+			}
+			return x
+		case string:
+			next := redactPlainString(x, matchedVals, seenEnt, entropyThreshold)
+			if reSensitiveKeyName.MatchString(key) && seenEnt[next] {
+				next = "[REDACTED:DLP-ENTROPY-001]"
+			}
+			if next != x {
+				changed = true
+			}
+			return next
+		default:
+			return v
+		}
+	}
+	root = walk("", root)
+	if !changed {
+		return payload, false, true
+	}
+	b, err := json.Marshal(root)
+	if err != nil {
+		return payload, false, false
+	}
+	return b, true, true
+}
+
+func redactPlainString(s string, matchedVals, seenEnt map[string]bool, entropyThreshold float64) string {
+	out := s
+	for _, r := range secretRules {
+		out = r.re.ReplaceAllString(out, fmt.Sprintf("[REDACTED:%s]", r.id))
+	}
+	if entropyThreshold > 0 {
+		for val := range seenEnt {
+			if val != "" && !matchedVals[val] {
+				out = strings.ReplaceAll(out, val, "[REDACTED:DLP-ENTROPY-001]")
+			}
+		}
+	}
+	return out
 }
 
 func ShannonEntropy(s string) float64 {

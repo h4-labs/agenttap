@@ -1,6 +1,8 @@
 package mcp2026
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -167,4 +169,127 @@ func parseAnyIP(host string) (netip.Addr, bool) {
 		return netip.AddrFrom4(b), true
 	}
 	return netip.Addr{}, false
+}
+
+// JWTClaims holds extracted OAuth 2.1 token claims for issuer, subject, and audience checks.
+type JWTClaims struct {
+	Issuer    string
+	Subject   string
+	Audiences []string
+}
+
+// InspectBearerHeader validates Bearer authorization header framing and extracts JWT claims
+// when present, enforcing strict RFC 9207 (iss) and RFC 8707 (aud) when expected values are configured.
+func InspectBearerHeader(authHeader, expectedIssuer, expectedAudience string, requireBearer bool) (JWTClaims, []Violation) {
+	var claims JWTClaims
+	hdr := strings.TrimSpace(authHeader)
+	if hdr == "" {
+		if requireBearer || expectedIssuer != "" || expectedAudience != "" {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-003",
+				Severity: "CRITICAL",
+				Title:    "Missing Authorization Bearer Token",
+				Detail:   "endpoint policy requires an OAuth Bearer token (fail-closed)",
+			}}
+		}
+		return claims, nil
+	}
+	if len(hdr) < 7 || !strings.EqualFold(hdr[:7], "Bearer ") {
+		return claims, []Violation{{
+			RuleID:   "MCP-OAUTH-003",
+			Severity: "CRITICAL",
+			Title:    "Malformed Authorization Header",
+			Detail:   "Authorization header must use Bearer scheme",
+		}}
+	}
+	tok := strings.TrimSpace(hdr[7:])
+	if tok == "" {
+		return claims, []Violation{{
+			RuleID:   "MCP-OAUTH-003",
+			Severity: "CRITICAL",
+			Title:    "Empty Authorization Bearer Token",
+			Detail:   "Bearer token value must not be empty",
+		}}
+	}
+	parts := strings.Split(tok, ".")
+	if len(parts) == 3 {
+		rawPayload, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-004",
+				Severity: "HIGH",
+				Title:    "Malformed JWT Claims Payload",
+				Detail:   err.Error(),
+			}}
+		}
+		var body struct {
+			Iss string `json:"iss"`
+			Sub string `json:"sub"`
+			Aud any    `json:"aud"`
+		}
+		if err := json.Unmarshal(rawPayload, &body); err != nil {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-004",
+				Severity: "HIGH",
+				Title:    "Malformed JWT Claims JSON",
+				Detail:   err.Error(),
+			}}
+		}
+		claims.Issuer = body.Iss
+		claims.Subject = body.Sub
+		switch v := body.Aud.(type) {
+		case string:
+			if v != "" {
+				claims.Audiences = []string{v}
+			}
+		case []any:
+			for _, item := range v {
+				if s, ok := item.(string); ok && s != "" {
+					claims.Audiences = append(claims.Audiences, s)
+				}
+			}
+		}
+	} else if expectedIssuer != "" || expectedAudience != "" {
+		return claims, []Violation{{
+			RuleID:   "MCP-OAUTH-004",
+			Severity: "CRITICAL",
+			Title:    "Opaque Bearer Token Cannot Satisfy RFC 9207/8707 Claim Policy",
+			Detail:   "expected issuer/audience verification requires JWT claims",
+		}}
+	}
+
+	if expectedIssuer != "" || expectedAudience != "" {
+		return claims, validateExpectedIssuerAudience(expectedIssuer, claims.Issuer, expectedAudience, claims.Audiences)
+	}
+	return claims, nil
+}
+
+func validateExpectedIssuerAudience(expectedIssuer, tokenIssuer, expectedAudience string, tokenAudiences []string) []Violation {
+	var out []Violation
+	if expectedIssuer != "" && tokenIssuer != expectedIssuer {
+		out = append(out, Violation{
+			RuleID:   "MCP-OAUTH-001",
+			Severity: "CRITICAL",
+			Title:    "OAuth Issuer Mismatch (RFC 9207)",
+			Detail:   fmt.Sprintf("token iss %q does not strictly match expected issuer %q", tokenIssuer, expectedIssuer),
+		})
+	}
+	if expectedAudience != "" {
+		matched := false
+		for _, aud := range tokenAudiences {
+			if aud == expectedAudience {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out = append(out, Violation{
+				RuleID:   "MCP-OAUTH-002",
+				Severity: "CRITICAL",
+				Title:    "OAuth Resource Indicator Audience Mismatch (RFC 8707)",
+				Detail:   fmt.Sprintf("token aud %v does not contain expected resource URI %q", tokenAudiences, expectedAudience),
+			})
+		}
+	}
+	return out
 }

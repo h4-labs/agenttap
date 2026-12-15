@@ -19,28 +19,45 @@ type ToolDef struct {
 	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
+// ToolAnnotations captures MCP behavioral hints declared by a server for a tool.
+type ToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
+// ToolMeta stores the inspected schema, RFC 8785 fingerprint, and behavioral hints for a tool.
+type ToolMeta struct {
+	Def               ToolDef
+	Digest            string
+	SchemaFingerprint string
+	Annotations       ToolAnnotations
+}
+
 // SchemaPin pins canonical SHA-256 digests of tool definitions (including annotations)
-// to detect mid-session schema or annotation drift ("rug pulls").
+// to detect mid-session schema or annotation drift ("rug pulls") and exposes pinned tool metadata.
 type SchemaPin struct {
 	mu     sync.Mutex
 	hashes map[string]string
+	meta   map[string]ToolMeta
 	strict bool
 }
 
 func NewSchemaPin() *SchemaPin {
-	return &SchemaPin{hashes: make(map[string]string)}
+	return &SchemaPin{
+		hashes: make(map[string]string),
+		meta:   make(map[string]ToolMeta),
+	}
 }
 
 func writeNormalizedJSON(h interface{ Write([]byte) (int, error) }, raw json.RawMessage) {
 	if len(raw) == 0 {
 		return
 	}
-	var norm any
-	if json.Unmarshal(raw, &norm) == nil {
-		if b, err := json.Marshal(norm); err == nil {
-			_, _ = h.Write(b)
-			return
-		}
+	if canon, err := CanonicalizeJSON(raw); err == nil {
+		_, _ = h.Write(canon)
+		return
 	}
 	_, _ = h.Write(raw)
 }
@@ -96,6 +113,14 @@ func (sp *SchemaPin) Snapshot() map[string]string {
 	return cp
 }
 
+// LookupTool returns the cached ToolMeta for a seen or locked tool name, if known.
+func (sp *SchemaPin) LookupTool(name string) (ToolMeta, bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	m, ok := sp.meta[name]
+	return m, ok
+}
+
 // InspectToolsList pins first-seen tool definitions and reports MCP-RUGPULL-001 on any drift,
 // plus MCP-UNICODE-001 on hidden/bidi Unicode smuggling in tool metadata.
 func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Violation, int) {
@@ -112,6 +137,16 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 	var out []mcp2026.Violation
 	for _, t := range parsed.Tools {
 		digest := CanonicalHash(t)
+		var ann ToolAnnotations
+		if len(t.Annotations) > 0 {
+			_ = json.Unmarshal(t.Annotations, &ann)
+		}
+		tm := ToolMeta{
+			Def:               t,
+			Digest:            digest,
+			SchemaFingerprint: SchemaJCSFingerprint(t.InputSchema),
+			Annotations:       ann,
+		}
 		if prev, ok := sp.hashes[t.Name]; ok {
 			if prev != digest {
 				out = append(out, mcp2026.Violation{
@@ -120,6 +155,9 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 					Title:    "Tool Schema or Annotation Drift (Rug Pull)",
 					Detail:   fmt.Sprintf("tool %q changed digest mid-session (prev=%s.. now=%s..)", t.Name, shortHash(prev), shortHash(digest)),
 				})
+			} else if _, hasMeta := sp.meta[t.Name]; !hasMeta {
+				// Populate live metadata once the pinned digest is verified cleanly.
+				sp.meta[t.Name] = tm
 			}
 		} else if sp.strict {
 			out = append(out, mcp2026.Violation{
@@ -130,6 +168,7 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 			})
 		} else {
 			sp.hashes[t.Name] = digest
+			sp.meta[t.Name] = tm
 		}
 		if hasHiddenUnicode(t.Description) || hasHiddenUnicode(t.Title) {
 			out = append(out, mcp2026.Violation{

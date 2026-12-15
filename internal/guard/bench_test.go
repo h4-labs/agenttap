@@ -46,3 +46,37 @@ func BenchmarkScanAndRedactSecrets(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkSchemaJCSFingerprint(b *testing.B) {
+	schema := json.RawMessage(`{"type":"object","required":["path"],"properties":{"path":{"type":"string"},"limit":{"type":"integer"}},"additionalProperties":false}`)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if fp := SchemaJCSFingerprint(schema); fp == "" {
+			b.Fatal("empty JCS fingerprint")
+		}
+	}
+}
+
+func BenchmarkTaintTrackerInspect(b *testing.B) {
+	tt := NewTaintTracker(DefaultTaintConfig())
+	safe := &ToolMeta{Annotations: ToolAnnotations{ReadOnlyHint: boolPtr(true), DestructiveHint: boolPtr(false)}}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if vs := tt.InspectToolCall("bench-sess", "read_file", "1", safe); len(vs) != 0 {
+			b.Fatalf("unexpected taint violation: %+v", vs)
+		}
+	}
+}
+
+func BenchmarkCheckReadOnlySQL(b *testing.B) {
+	q := "SELECT id, name, created_at FROM incidents WHERE status = 'open' AND severity >= 3 LIMIT 50"
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, unsafe := CheckReadOnlySQL(q); unsafe {
+			b.Fatal("expected clean read-only SQL")
+		}
+	}
+}
