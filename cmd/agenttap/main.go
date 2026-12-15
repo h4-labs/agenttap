@@ -25,7 +25,7 @@ import (
 	"github.com/h4-labs/agenttap/rules"
 )
 
-var version = "0.6.0"
+var version = "0.7.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -58,6 +58,8 @@ func main() {
 		os.Exit(runAuditRegistry(os.Args[2:]))
 	case "conformance":
 		os.Exit(runConformance(os.Args[2:]))
+	case "demo":
+		os.Exit(runDemo(os.Stdout))
 	case "version", "-v", "--version":
 		fmt.Printf("agenttap %s\n", version)
 	case "help", "-h", "--help":
@@ -86,6 +88,7 @@ Usage:
   agenttap audit-cimd <url> [url...]               Audit CIMD / OAuth metadata URLs offline for SSRF
   agenttap audit-registry [flags]                  Passively audit official MCP Registry server metadata
   agenttap conformance [flags] [-- cmd...]         Run MCP 2026-07-28 / stdio / --oauth conformance & emit SARIF 2.1.0
+  agenttap demo                                    Run 5-attack offline guard demonstration with timings
   agenttap version                                 Print version`)
 }
 
@@ -149,7 +152,7 @@ func runScan(args []string) int {
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	path := fs.String("path", ".", "Workspace or project root directory to scan")
 	noHome := fs.Bool("no-home", false, "Only scan workspace/project configs (skip user home/system configs)")
-	format := fs.String("format", "markdown", "Output format: markdown, text, json, or sarif")
+	format := fs.String("format", "markdown", "Output format: markdown, text, html, json, or sarif")
 	outPath := fs.String("out", "", "Write output to file instead of stdout")
 	failOn := fs.String("fail-on", "high", "Exit 1 on findings at or above severity: critical, high, medium, low, none")
 	if err := fs.Parse(args); err != nil {
@@ -174,6 +177,10 @@ func runScan(args []string) int {
 		}
 	case "sarif":
 		rendered, err = rep.ToSARIF(version)
+	case "html":
+		var htmlOut string
+		htmlOut, err = rep.FormatHTML(version)
+		rendered = []byte(htmlOut)
 	default:
 		rendered = []byte(rep.FormatMarkdown())
 	}
