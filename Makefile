@@ -21,3 +21,6 @@ fuzz:
 
 clean:
 	rm -rf bin dist
+
+bench-cve:
+	AGENTTAP_BENCH_REPORT=$(CURDIR)/docs/cve-benchmark.md go test -v -count=1 ./bench/cve-corpus -run TestCVECorpusAndBenignScorecard

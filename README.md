@@ -87,6 +87,7 @@ See `.pre-commit-hooks.yaml` for sub-second pre-commit scanning on `.mcp.json`, 
 
 Documentation & measured proof:
 - [docs/comparison.md](docs/comparison.md) — Architectural comparison matrix and explicit Honest Limits
+- [docs/cve-benchmark.md](docs/cve-benchmark.md) — Reproducible 16-CVE corpus, 50-trace 0.0% FP suite, and sub-ms latency scorecard (`make bench-cve`)
 - [docs/benchmarks.md](docs/benchmarks.md) — Measured sub-millisecond microbenchmarks (`go test -bench`) and 10 MB stdio anti-deadlock proof
 - [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) — Securing `velociraptor mcp` with JCS lockfiles, SQL read-only guards, and OCSF replay
 - [docs/interop-go-sdk.md](docs/interop-go-sdk.md) — Live `lock`/`verify`/`conformance` verification against official `modelcontextprotocol/go-sdk`
@@ -97,7 +98,7 @@ Documentation & measured proof:
 - **Zero-Arg Local Fleet & Skill Audit (`internal/scan`, `internal/protect`):** Discovers JSON & Codex TOML MCP configs across 4 scopes plus `SKILL.md`/`AGENTS.md`/`CLAUDE.md`/hooks, catches CVE-2026-21518 shell injection, mutable `npx -y`/`uvx`/`:latest` specs, plaintext secrets, non-loopback `http://`, hidden/GlassWorm Unicode, OWASP AST01/AST05 patterns, and cross-server shadowing/typosquatting; reversibly wraps configs and optionally writes `.srt-settings.json`.
 - **Cross-Server Toxic-Flow Taint FSM (`internal/guard/taint.go`):** Tracks per-session taint when calling `openWorldHint: true` or untrusted-ingress tools and blocks subsequent destructive/mutation sinks across servers (`MCP-TAINT-001`).
 - **Semantic Argument Guards (`internal/guard/argguard.go`):** Rejects dash-prefixed CLI flag injection on path/git keys (`MCP-ARG-FLAG-001`), validates tool arguments strictly against RFC 8785 JCS-pinned `inputSchema` (`MCP-ARG-SCHEMA-001`), enforces `readOnlyOnly`/`denyDestructive`/tool allow/deny lists + per-tool rate limits, and parses SQL arguments cleanly to reject mutating/stacked queries on `readOnlyHint: true` tools (`MCP-ARG-SQL-001`).
-- **MCP `2026-07-28` Stateless & Dual-Protocol Bridge (`internal/mcp2026`, `internal/proxy`):** Enforces `Content-Type: application/json` (even when missing on POST), `Host`/`Origin` allowlists, SEP-2243 header parity returning `-32020 HeaderMismatch`, duplicate JSON key rejection, HMAC-SHA256 `StateHandleProtector` sealing bound to `(iss, sub)`, fail-closed OAuth 2.1 RFC 9207/8707 Bearer checks, bounded multi-line SSE frame inspection, OOM byte/batch budgets, bidirectional `2025-11-25` ↔ `2026-07-28` translation, and non-blocking >10 MB stdio framing.
+- **MCP `2026-07-28` Stateless & Dual-Protocol Bridge (`internal/mcp2026`, `internal/proxy`):** Enforces `Content-Type: application/json` (even when missing on POST), `Host`/`Origin` allowlists, SEP-2243 header parity returning `-32020 HeaderMismatch`, duplicate JSON key rejection, HMAC-SHA256 `StateHandleProtector` sealing bound to `(iss, sub)`, fail-closed OAuth 2.1 RFC 9207/8707 Bearer checks + offline HS256/RS256/ES256 JWT verification (`--jwt-hmac-secret`, `--jwt-pubkey-pem`), batched JSON-RPC `[...]` inspection, bounded multi-line SSE frame inspection, OOM byte/batch budgets, bidirectional `2025-11-25` ↔ `2026-07-28` translation, and non-blocking >10 MB stdio framing.
 - **DLP, `Roots` Confinement & Cryptographic OCSF/Sigma (`internal/guard`, `internal/telemetry`, `rules/`):** JSON-escape-aware credential redaction (`DLP-*`), symlink/traversal confinement with cross-agent config deny lists (`MCP-ROOT-*`), and embedded 19-rule Sigma v2 engine (single-event + `event_count` correlation) over tamper-evident SHA-256/HMAC hash-chained OCSF 1.3+ events (`record_integrity` + W3C `traceparent` + `ai_capability`).
 
 ## Threat Model & Honest Limits
@@ -109,6 +110,7 @@ Documentation & measured proof:
 ```bash
 go vet ./...
 go test -race -cover ./...
+make bench-cve
 go test -fuzz=FuzzValidateStreamableRequest -fuzztime=5s ./internal/mcp2026
 go test -fuzz=FuzzAuditCIMDURL -fuzztime=5s ./internal/mcp2026
 go test -fuzz=FuzzReadOnlySQL -fuzztime=5s ./internal/guard
