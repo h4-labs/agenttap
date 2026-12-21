@@ -9,6 +9,15 @@ When a local skill file injects hidden Unicode instructions, a remote server mut
 ## Install & Run in 10 Seconds
 
 ```bash
+# Homebrew (macOS / Linux)
+brew tap h4-labs/tap
+brew install agenttap
+
+# Scoop (Windows)
+scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
+scoop install h4-labs/agenttap
+
+# Go
 go install github.com/h4-labs/agenttap/cmd/agenttap@v0.7.0
 
 # Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, OpenClaw configs & SKILL.md
