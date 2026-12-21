@@ -245,17 +245,31 @@ func scanJSONMCPConfig(rep *Report, scope, client, path string, data []byte) {
 		scanHooksJSON(rep, scope, client, path, data)
 	}
 
-	var serversObj map[string]any
-	for _, key := range []string{"mcpServers", "servers"} {
+	// Top-level MCP server maps across Claude/Cursor/VS Code (mcpServers/servers) and OpenCode (mcp).
+	for _, key := range []string{"mcpServers", "servers", "mcp"} {
 		if m, ok := raw[key].(map[string]any); ok {
-			serversObj = m
-			break
+			scanMCPServersObject(rep, scope, client, path, m)
 		}
 	}
-	if serversObj == nil {
-		return
-	}
 
+	// Project-scoped MCP server maps inside Claude Code ~/.claude.json (projects.<path>.mcpServers).
+	if projects, ok := raw["projects"].(map[string]any); ok {
+		projNames := make([]string, 0, len(projects))
+		for p := range projects {
+			projNames = append(projNames, p)
+		}
+		sort.Strings(projNames)
+		for _, proj := range projNames {
+			if projCfg, ok := projects[proj].(map[string]any); ok {
+				if m, ok := projCfg["mcpServers"].(map[string]any); ok {
+					scanMCPServersObject(rep, scope, client, path, m)
+				}
+			}
+		}
+	}
+}
+
+func scanMCPServersObject(rep *Report, scope, client, path string, serversObj map[string]any) {
 	names := make([]string, 0, len(serversObj))
 	for n := range serversObj {
 		names = append(names, n)
@@ -267,9 +281,23 @@ func scanJSONMCPConfig(rep *Report, scope, client, path string, data []byte) {
 		if !ok {
 			continue
 		}
-		cmd, _ := entry["command"].(string)
-		rawURL, _ := entry["url"].(string)
+		var cmd string
 		var args []string
+		switch rawCmd := entry["command"].(type) {
+		case string:
+			cmd = rawCmd
+		case []any:
+			for idx, item := range rawCmd {
+				if s, ok := item.(string); ok {
+					if idx == 0 {
+						cmd = s
+					} else {
+						args = append(args, s)
+					}
+				}
+			}
+		}
+		rawURL, _ := entry["url"].(string)
 		if arr, ok := entry["args"].([]any); ok {
 			for _, item := range arr {
 				if s, ok := item.(string); ok {
@@ -304,13 +332,16 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 		transport = "wrapped"
 	}
 
+	safeCmdBytes, _ := guard.ScanAndRedactSecrets([]byte(strings.TrimSpace(cmd+" "+strings.Join(args, " "))), true, 4.5)
+	safeURLBytes, _ := guard.ScanAndRedactSecrets([]byte(rawURL), true, 4.5)
+
 	rep.Servers = append(rep.Servers, DiscoveredServer{
 		Scope:     scope,
 		Client:    client,
 		Name:      srvName,
 		Transport: transport,
-		Command:   strings.TrimSpace(cmd + " " + strings.Join(args, " ")),
-		URL:       rawURL,
+		Command:   string(safeCmdBytes),
+		URL:       string(safeURLBytes),
 		File:      filePath,
 	})
 
@@ -396,6 +427,42 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Detail:      fmt.Sprintf("server %q header %q contains an embedded credential (%s)", srvName, k, violations[0].RuleID),
 				Remediation: "Use OAuth 2.1 / CIMD or runtime environment injection instead of hardcoded tokens in mcp.json.",
 			})
+		}
+	}
+	if rawURL != "" && !strings.Contains(rawURL, "${") {
+		if _, violations := guard.ScanAndRedactSecrets([]byte(rawURL), false, 4.5); len(violations) > 0 {
+			rep.addFinding(Finding{
+				RuleID:      "SCAN-SEC-001",
+				CWE:         "CWE-798",
+				Severity:    "CRITICAL",
+				Scope:       scope,
+				Client:      client,
+				Server:      srvName,
+				File:        filePath,
+				Title:       "Plaintext Credential Embedded in MCP Endpoint URL",
+				Detail:      fmt.Sprintf("server %q url contains an embedded credential (%s)", srvName, violations[0].RuleID),
+				Remediation: "Remove authentication tokens from URL query strings and pass them via secret-backed headers or OAuth 2.1.",
+			})
+		}
+	}
+	for _, a := range args {
+		if strings.Contains(a, "${") || strings.HasPrefix(a, "$") {
+			continue
+		}
+		if _, violations := guard.ScanAndRedactSecrets([]byte(a), false, 4.5); len(violations) > 0 {
+			rep.addFinding(Finding{
+				RuleID:      "SCAN-SEC-001",
+				CWE:         "CWE-798",
+				Severity:    "CRITICAL",
+				Scope:       scope,
+				Client:      client,
+				Server:      srvName,
+				File:        filePath,
+				Title:       "Plaintext Credential Passed in MCP Server Arguments",
+				Detail:      fmt.Sprintf("server %q args contain an embedded credential (%s)", srvName, violations[0].RuleID),
+				Remediation: "Pass credentials via OS keychain or secret-backed environment variables instead of literal args[].",
+			})
+			break
 		}
 	}
 
