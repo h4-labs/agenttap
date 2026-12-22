@@ -3,37 +3,85 @@ package jsonrpc
 import (
 	"bufio"
 	"bytes"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 )
 
-func TestReadWriteFramesAndMaxDepth(t *testing.T) {
-	// NDJSON roundtrip
-	ndIn := `{"jsonrpc":"2.0","id":1,"method":"ping"}` + "\n"
-	raw, fr, err := ReadFrame(bufio.NewReader(strings.NewReader(ndIn)))
-	if err != nil || fr != FramingNDJSON {
-		t.Fatalf("NDJSON ReadFrame: err=%v fr=%v", err, fr)
+func TestCheckMaxDepthAndParseBatchOrMessage(t *testing.T) {
+	deep := strings.Repeat("[", DefaultMaxDepth+1) + strings.Repeat("]", DefaultMaxDepth+1)
+	if err := CheckMaxDepth([]byte(deep), DefaultMaxDepth); !errors.Is(err, ErrMaxDepthExceeded) {
+		t.Fatalf("expected ErrMaxDepthExceeded, got %v", err)
 	}
-	msg, err := ParseMessage(raw, fr)
-	if err != nil || !msg.IsRequest() || msg.Method != "ping" {
-		t.Fatalf("ParseMessage: err=%v msg=%+v", err, msg)
+	// Brackets inside string literals must not trigger depth limit.
+	inStr := `{"jsonrpc":"2.0","id":1,"method":"echo","params":{"s":"` + strings.Repeat("[", DefaultMaxDepth+50) + `\"` + `"}}`
+	if err := CheckMaxDepth([]byte(inStr), DefaultMaxDepth); err != nil {
+		t.Fatalf("unexpected depth error for brackets inside string: %v", err)
+	}
+
+	if _, _, err := ParseBatchOrMessage([]byte("   "), FramingNDJSON); err == nil {
+		t.Fatal("expected error on empty payload")
+	}
+	if _, _, err := ParseBatchOrMessage(make([]byte, MaxMessageBytes+1), FramingNDJSON); !errors.Is(err, ErrMessageTooLarge) {
+		t.Fatalf("expected ErrMessageTooLarge, got %v", err)
+	}
+
+	msgs, isBatch, err := ParseBatchOrMessage([]byte(`[{"jsonrpc":"2.0","id":1,"method":"tools/list"},{"jsonrpc":"2.0","id":"2","result":{"ok":true}}]`), FramingNDJSON)
+	if err != nil || !isBatch || len(msgs) != 2 {
+		t.Fatalf("batch parse failed: len=%d isBatch=%v err=%v", len(msgs), isBatch, err)
+	}
+	if !msgs[0].IsRequest() || msgs[0].IDString() != "1" {
+		t.Fatalf("unexpected first message: %+v", msgs[0])
+	}
+	if !msgs[1].IsResponse() || msgs[1].IDString() != "2" {
+		t.Fatalf("unexpected second message: %+v", msgs[1])
+	}
+
+	if _, _, err := ParseBatchOrMessage([]byte(`[{"bad":`), FramingNDJSON); err == nil {
+		t.Fatal("expected error on malformed batch")
+	}
+	if _, _, err := ParseBatchOrMessage([]byte(`[123]`), FramingNDJSON); err == nil {
+		t.Fatal("expected error on non-object batch item")
+	}
+}
+
+func TestReadWriteFrameRoundTrip(t *testing.T) {
+	// NDJSON with leading blank lines.
+	in := "\n  \n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"
+	body, framing, err := ReadFrame(bufio.NewReader(strings.NewReader(in)))
+	if err != nil || framing != FramingNDJSON {
+		t.Fatalf("ReadFrame NDJSON failed: framing=%v err=%v", framing, err)
 	}
 	var out bytes.Buffer
-	if err := WriteFrame(&out, raw, fr); err != nil || out.String() != ndIn {
-		t.Fatalf("WriteFrame NDJSON: err=%v out=%q", err, out.String())
+	if err := WriteFrame(&out, body, FramingNDJSON); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(out.String(), "\n") || strings.Contains(out.String(), "Content-Length:") {
+		t.Fatalf("unexpected NDJSON output: %q", out.String())
 	}
 
-	// Content-Length roundtrip
-	body := `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}`
-	clIn := "Content-Length: 45\r\n\r\n" + body
-	raw2, fr2, err := ReadFrame(bufio.NewReader(strings.NewReader(clIn)))
-	if err != nil || fr2 != FramingContentLength || string(raw2) != body {
-		t.Fatalf("Content-Length ReadFrame: err=%v fr=%v raw=%q", err, fr2, string(raw2))
+	// Content-Length with extra header line.
+	payload := `{"jsonrpc":"2.0","id":2,"result":{"ok":true}}`
+	cl := "Content-Length: " + "45" + "\r\nContent-Type: application/vscode-jsonrpc; charset=utf-8\r\n\r\n" + payload
+	got, framing, err := ReadFrame(bufio.NewReader(strings.NewReader(cl)))
+	if err != nil || framing != FramingContentLength || string(got) != payload {
+		t.Fatalf("ReadFrame Content-Length failed: framing=%v err=%v got=%q", framing, err, string(got))
+	}
+	out.Reset()
+	if err := WriteFrame(&out, got, FramingContentLength); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "Content-Length: 45\r\n\r\n") {
+		t.Fatalf("unexpected Content-Length output: %q", out.String())
 	}
 
-	// Nesting depth guard (> DefaultMaxDepth)
-	deep := strings.Repeat("[", DefaultMaxDepth+5) + strings.Repeat("]", DefaultMaxDepth+5)
-	if _, err := ParseMessage([]byte(deep), FramingNDJSON); err != ErrMaxDepthExceeded {
-		t.Fatalf("expected ErrMaxDepthExceeded, got %v", err)
+	// Invalid Content-Length rejected.
+	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("Content-Length: -5\r\n\r\n"))); err == nil {
+		t.Fatal("expected error for negative Content-Length")
+	}
+	// Clean EOF on empty reader.
+	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("\n\n"))); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected io.EOF, got %v", err)
 	}
 }
