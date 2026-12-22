@@ -1,7 +1,6 @@
 package protect
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -84,10 +83,18 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 		}
 		var origArgs []string
 		if arr, ok := entry["args"].([]any); ok {
+			allStrings := true
 			for _, item := range arr {
-				if s, ok := item.(string); ok {
-					origArgs = append(origArgs, s)
+				s, ok := item.(string)
+				if !ok {
+					allStrings = false
+					break
 				}
+				origArgs = append(origArgs, s)
+			}
+			if !allStrings {
+				res.SkippedServers = append(res.SkippedServers, name)
+				continue
 			}
 		}
 		if strings.Contains(strings.ToLower(filepath.Base(cmd)), "agenttap") && len(origArgs) > 0 && origArgs[0] == "wrap" {
@@ -206,7 +213,6 @@ func WriteSRTSettings(outPath string, allowedDomains []string) error {
 	if len(allowedDomains) == 0 {
 		allowedDomains = []string{"api.github.com", "registry.npmjs.org", "pypi.org"}
 	}
-	home, _ := os.UserHomeDir()
 	denyRead := []string{
 		"~/.ssh",
 		"~/.aws",
@@ -214,9 +220,6 @@ func WriteSRTSettings(outPath string, allowedDomains []string) error {
 		"~/.kube",
 		"~/.docker/config.json",
 		"~/.npmrc",
-	}
-	if home != "" && !bytes.Contains([]byte(outPath), []byte(home)) {
-		// Keep tilde rules portable across srt versions.
 	}
 	doc := map[string]any{
 		"network": map[string]any{

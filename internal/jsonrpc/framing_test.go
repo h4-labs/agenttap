@@ -44,6 +44,15 @@ func TestCheckMaxDepthAndParseBatchOrMessage(t *testing.T) {
 	if _, _, err := ParseBatchOrMessage([]byte(`[123]`), FramingNDJSON); err == nil {
 		t.Fatal("expected error on non-object batch item")
 	}
+	if _, _, err := ParseBatchOrMessage([]byte(`[]`), FramingNDJSON); !errors.Is(err, ErrEmptyBatch) {
+		t.Fatalf("expected ErrEmptyBatch for empty array, got %v", err)
+	}
+	if _, _, err := ParseBatchOrMessage([]byte(`[null]`), FramingNDJSON); !errors.Is(err, ErrInvalidBatchItem) {
+		t.Fatalf("expected ErrInvalidBatchItem for null item, got %v", err)
+	}
+	if _, _, err := ParseBatchOrMessage([]byte(`["str"]`), FramingNDJSON); !errors.Is(err, ErrInvalidBatchItem) {
+		t.Fatalf("expected ErrInvalidBatchItem for string item, got %v", err)
+	}
 }
 
 func TestReadWriteFrameRoundTrip(t *testing.T) {
@@ -79,6 +88,16 @@ func TestReadWriteFrameRoundTrip(t *testing.T) {
 	// Invalid Content-Length rejected.
 	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("Content-Length: -5\r\n\r\n"))); err == nil {
 		t.Fatal("expected error for negative Content-Length")
+	}
+	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("Content-Length: +5\r\n\r\nhello"))); err == nil {
+		t.Fatal("expected error for signed Content-Length")
+	}
+	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("Content-Length: 5\r\nContent-Length: 10\r\n\r\nhello"))); err == nil {
+		t.Fatal("expected error for conflicting duplicate Content-Length headers")
+	}
+	// Identical duplicate Content-Length is accepted cleanly.
+	if b, fr, err := ReadFrame(bufio.NewReader(strings.NewReader("Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}"))); err != nil || fr != FramingContentLength || string(b) != "{}" {
+		t.Fatalf("expected matching duplicate Content-Length to succeed, got b=%q fr=%v err=%v", string(b), fr, err)
 	}
 	// Clean EOF on empty reader.
 	if _, _, err := ReadFrame(bufio.NewReader(strings.NewReader("\n\n"))); !errors.Is(err, io.EOF) {

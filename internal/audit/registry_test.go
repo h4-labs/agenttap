@@ -1,6 +1,10 @@
 package audit
 
 import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -89,5 +93,53 @@ func TestAuditEntries_DetectsTransportSupplyChainAndMetadataRisks(t *testing.T) 
 	md := rep.FormatMarkdown()
 	if !strings.Contains(md, "MCP-REG-HTTP-001") || !strings.Contains(md, "streamable-http") {
 		t.Fatalf("unexpected markdown output:\n%s", md)
+	}
+}
+
+func TestFetchRegistry_PaginationDedupAndCursorLoopGuard(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		cursor := r.URL.Query().Get("cursor")
+		var page RegistryPage
+		switch cursor {
+		case "":
+			page = RegistryPage{
+				Servers: []RegistryEntry{
+					{Server: ServerManifest{Name: "org/a", Version: "1.0.0"}, Meta: map[string]any{"io.modelcontextprotocol.registry/official": map[string]any{"status": "active", "isLatest": true}}},
+					{Server: ServerManifest{Name: "org/inactive", Version: "0.1.0"}, Meta: map[string]any{"io.modelcontextprotocol.registry/official": map[string]any{"status": "deleted", "isLatest": true}}},
+					{Server: ServerManifest{Name: "org/old", Version: "0.9.0"}, Meta: map[string]any{"io.modelcontextprotocol.registry/official": map[string]any{"status": "active", "isLatest": false}}},
+				},
+				Metadata: RegistryMetadata{NextCursor: "c1"},
+			}
+		default:
+			// Repeat cursor "c1" intentionally to verify loop guard breaks cleanly.
+			page = RegistryPage{
+				Servers: []RegistryEntry{
+					{Server: ServerManifest{Name: "org/a", Version: "1.0.0"}},
+					{Server: ServerManifest{Name: "org/b", Version: "2.0.0"}},
+				},
+				Metadata: RegistryMetadata{NextCursor: "c1"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	defer srv.Close()
+
+	entries, rawCount, err := FetchRegistry(context.Background(), srv.URL, 10)
+	if err != nil {
+		t.Fatalf("FetchRegistry: %v", err)
+	}
+	if calls != 2 || rawCount != 5 || len(entries) != 2 {
+		t.Fatalf("unexpected pagination/loop guard result: calls=%d raw=%d unique=%d", calls, rawCount, len(entries))
+	}
+
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer errSrv.Close()
+	if _, _, err := FetchRegistry(context.Background(), errSrv.URL, 5); err == nil {
+		t.Fatal("expected error on HTTP 502")
 	}
 }

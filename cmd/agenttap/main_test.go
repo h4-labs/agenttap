@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/h4-labs/agenttap/internal/guard"
+	"github.com/h4-labs/agenttap/internal/scan"
+	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
 func TestRunAuditCIMD_CleanAndSSRF(t *testing.T) {
@@ -110,4 +113,67 @@ func TestRunScanProtectReplayAndVerifyChain_CLI(t *testing.T) {
 		t.Fatalf("expected default embedded Sigma engine (>=18 rules), got %v", cfg.Sigma)
 	}
 	closer()
+}
+
+func TestCLI_ShouldFailSeverityFormatsReplayVerifyAndDemo(t *testing.T) {
+	rep := &scan.Report{MediumCount: 1, Findings: []scan.Finding{{RuleID: "R1", Severity: "MEDIUM"}}}
+	if shouldFailSeverity(rep, "none") || shouldFailSeverity(rep, "critical") || shouldFailSeverity(rep, "high") {
+		t.Fatal("unexpected fail for medium-only report on high/critical/none threshold")
+	}
+	if !shouldFailSeverity(rep, "medium") || !shouldFailSeverity(rep, "low") {
+		t.Fatal("expected fail for medium-only report on medium/low threshold")
+	}
+	repCrit := &scan.Report{CriticalCount: 1}
+	if !shouldFailSeverity(repCrit, "critical") || !shouldFailSeverity(repCrit, "default-unknown") {
+		t.Fatal("expected fail for critical report")
+	}
+
+	tmp := t.TempDir()
+	mcpCfg := filepath.Join(tmp, ".mcp.json")
+	if err := os.WriteFile(mcpCfg, []byte(`{"mcpServers":{"s":{"command":"npx","args":["-y","@acme/srv"]}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, fmtName := range []string{"markdown", "html", "sarif"} {
+		out := filepath.Join(tmp, "scan."+fmtName)
+		if rc := runScan([]string{"--no-home", "--path", tmp, "--format", fmtName, "--out", out, "--fail-on", "none"}); rc != 0 {
+			t.Fatalf("runScan(%s) returned %d", fmtName, rc)
+		}
+		if fi, err := os.Stat(out); err != nil || fi.Size() == 0 {
+			t.Fatalf("expected non-empty %s output", fmtName)
+		}
+	}
+
+	// Write a 1-event chained OCSF log and verify-chain + replay.
+	ocsfPath := filepath.Join(tmp, "chain.jsonl")
+	f, err := os.OpenFile(ocsfPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer := telemetry.NewOCSFWriter(f)
+	writer.SetHMACKey([]byte("k-123456"))
+	if err := writer.Write(telemetry.NewOCSFEvent(telemetry.OCSFMCPContext{
+		EventType: "mcp.tool_call",
+		Transport: "stdio",
+		Method:    "tools/call",
+		ToolName:  "read_file",
+	}, nil, nil)); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	if rc := runVerifyChain([]string{"--ocsf", ocsfPath, "--hmac-key", "k-123456"}); rc != 0 {
+		t.Fatalf("runVerifyChain failed with rc=%d", rc)
+	}
+	if rc := runReplay([]string{"--ocsf", ocsfPath, "--hmac-key", "k-123456"}); rc != 0 {
+		t.Fatalf("runReplay failed with rc=%d", rc)
+	}
+	if rc := runVerifyChain(nil); rc != 2 {
+		t.Fatalf("expected rc=2 for verify-chain without --ocsf, got %d", rc)
+	}
+
+	var demoBuf bytes.Buffer
+	if rc := runDemo(&demoBuf); rc != 0 || demoBuf.Len() == 0 {
+		t.Fatalf("runDemo failed: rc=%d len=%d", rc, demoBuf.Len())
+	}
 }

@@ -19,6 +19,8 @@ const (
 var (
 	ErrMaxDepthExceeded = fmt.Errorf("json: exceeded maximum nesting depth of %d", DefaultMaxDepth)
 	ErrMessageTooLarge  = errors.New("jsonrpc: message exceeds 16 MiB limit")
+	ErrEmptyBatch       = errors.New("jsonrpc: empty batch array is invalid")
+	ErrInvalidBatchItem = errors.New("jsonrpc: batch items must be JSON objects")
 )
 
 type Framing int
@@ -111,13 +113,20 @@ func ParseBatchOrMessage(raw []byte, framing Framing) ([]*Message, bool, error) 
 		if err := json.Unmarshal(trimmed, &items); err != nil {
 			return nil, true, err
 		}
+		if len(items) == 0 {
+			return nil, true, ErrEmptyBatch
+		}
 		out := make([]*Message, 0, len(items))
 		for _, item := range items {
+			it := bytes.TrimSpace(item)
+			if len(it) == 0 || it[0] != '{' {
+				return nil, true, ErrInvalidBatchItem
+			}
 			var m Message
-			if err := json.Unmarshal(item, &m); err != nil {
+			if err := json.Unmarshal(it, &m); err != nil {
 				return nil, true, err
 			}
-			m.Raw = append([]byte(nil), item...)
+			m.Raw = append([]byte(nil), it...)
 			m.Framing = framing
 			out = append(out, &m)
 		}
@@ -145,19 +154,28 @@ func ReadFrame(br *bufio.Reader) ([]byte, Framing, error) {
 			continue
 		}
 		if bytes.HasPrefix(bytes.ToLower(trimmed), []byte("content-length:")) {
-			valStr := strings.TrimSpace(string(trimmed[len("content-length:"):]))
-			n, convErr := strconv.Atoi(valStr)
-			if convErr != nil || n < 0 || n > MaxMessageBytes {
-				return nil, FramingContentLength, fmt.Errorf("invalid Content-Length %q", valStr)
+			n, convErr := parseStrictContentLength(trimmed[len("content-length:"):])
+			if convErr != nil {
+				return nil, FramingContentLength, convErr
 			}
-			// Drain remaining headers until blank line.
+			// Drain remaining headers until blank line and reject conflicting duplicate Content-Length headers.
 			for {
 				hline, herr := br.ReadBytes('\n')
 				if herr != nil && len(hline) == 0 {
 					return nil, FramingContentLength, herr
 				}
-				if len(bytes.TrimSpace(hline)) == 0 {
+				ht := bytes.TrimSpace(hline)
+				if len(ht) == 0 {
 					break
+				}
+				if bytes.HasPrefix(bytes.ToLower(ht), []byte("content-length:")) {
+					dupN, dupErr := parseStrictContentLength(ht[len("content-length:"):])
+					if dupErr != nil {
+						return nil, FramingContentLength, dupErr
+					}
+					if dupN != n {
+						return nil, FramingContentLength, fmt.Errorf("conflicting duplicate Content-Length headers: %d vs %d", n, dupN)
+					}
 				}
 			}
 			body := make([]byte, n)
@@ -168,6 +186,23 @@ func ReadFrame(br *bufio.Reader) ([]byte, Framing, error) {
 		}
 		return trimmed, FramingNDJSON, nil
 	}
+}
+
+func parseStrictContentLength(raw []byte) (int, error) {
+	valStr := strings.TrimSpace(string(raw))
+	if valStr == "" {
+		return 0, fmt.Errorf("invalid Content-Length %q", valStr)
+	}
+	for i := 0; i < len(valStr); i++ {
+		if valStr[i] < '0' || valStr[i] > '9' {
+			return 0, fmt.Errorf("invalid Content-Length %q", valStr)
+		}
+	}
+	n, err := strconv.Atoi(valStr)
+	if err != nil || n < 0 || n > MaxMessageBytes {
+		return 0, fmt.Errorf("invalid Content-Length %q", valStr)
+	}
+	return n, nil
 }
 
 // WriteFrame writes payload preserving the original NDJSON or Content-Length framing.

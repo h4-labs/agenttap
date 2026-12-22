@@ -119,9 +119,7 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 		}
 		k := strings.ToLower(strings.TrimSpace(clean[:idx]))
 		v := strings.TrimSpace(clean[idx+1:])
-		if i := strings.Index(v, " #"); i >= 0 && !strings.HasPrefix(v, "\"") && !strings.HasPrefix(v, "'") {
-			v = strings.TrimSpace(v[:i])
-		}
+		v = stripInlineYAMLComment(v)
 		curKey = k
 		if v == "" {
 			continue
@@ -193,6 +191,23 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 		}
 	}
 	return &p, nil
+}
+
+func stripInlineYAMLComment(v string) string {
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && (v[0] == '"' || v[0] == '\'') {
+		q := v[0]
+		for i := 1; i < len(v); i++ {
+			if v[i] == q && (q == '\'' || v[i-1] != '\\') {
+				return strings.TrimSpace(v[:i+1])
+			}
+		}
+		return v
+	}
+	if i := strings.Index(v, " #"); i >= 0 {
+		return strings.TrimSpace(v[:i])
+	}
+	return v
 }
 
 func trimYAMLQuotes(s string) string {

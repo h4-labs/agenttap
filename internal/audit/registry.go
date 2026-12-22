@@ -123,6 +123,7 @@ func FetchRegistry(ctx context.Context, baseURL string, maxLatest int) ([]Regist
 
 	var latest []RegistryEntry
 	seen := make(map[string]bool)
+	seenCursors := make(map[string]bool)
 	cursor := ""
 	totalRaw := 0
 
@@ -179,9 +180,10 @@ func FetchRegistry(ctx context.Context, baseURL string, maxLatest int) ([]Regist
 				break
 			}
 		}
-		if rp.Metadata.NextCursor == "" || len(rp.Servers) == 0 {
+		if rp.Metadata.NextCursor == "" || len(rp.Servers) == 0 || seenCursors[rp.Metadata.NextCursor] {
 			break
 		}
+		seenCursors[rp.Metadata.NextCursor] = true
 		cursor = rp.Metadata.NextCursor
 	}
 	return latest, totalRaw, nil
