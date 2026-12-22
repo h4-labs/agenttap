@@ -2,6 +2,8 @@ package scan
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -78,6 +80,46 @@ func TestScanJSONMCPConfigV071(t *testing.T) {
 		}
 		if len(rep.Findings) != 1 || rep.Findings[0].RuleID != "SCAN-SEC-001" || rep.Findings[0].Server != "url-secret" {
 			t.Fatalf("unexpected findings: %+v", rep.Findings)
+		}
+	})
+
+	t.Run("Run discovers opencode kiro trae and amazonq configs", func(t *testing.T) {
+		ws := t.TempDir()
+		home := t.TempDir()
+		files := map[string]string{
+			filepath.Join(ws, "opencode.json"):                         `{"mcp":{"oc-ws":{"type":"local","command":["npx","-y","@acme/oc"]}}}`,
+			filepath.Join(home, ".config", "opencode", "opencode.json"): `{"mcp":{"oc-home":{"type":"local","command":["npx","@acme/oc@1.0.0"]}}}`,
+			filepath.Join(home, ".kiro", "settings", "mcp.json"):        `{"mcpServers":{"kiro-s":{"command":"npx","args":["@acme/kiro@1.0.0"]}}}`,
+			filepath.Join(home, ".trae", "mcp.json"):                    `{"mcpServers":{"trae-s":{"command":"npx","args":["@acme/trae@1.0.0"]}}}`,
+			filepath.Join(home, ".aws", "amazonq", "mcp.json"):          `{"mcpServers":{"aq-s":{"command":"npx","args":["@acme/aq@1.0.0"]}}}`,
+		}
+		for p, content := range files {
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		rep, err := Run(Options{WorkspacePath: ws, IncludeHome: true, HomeDir: home})
+		if err != nil {
+			t.Fatalf("scan.Run: %v", err)
+		}
+		if rep.ConfigsScanned != 5 || len(rep.Servers) != 5 {
+			t.Fatalf("expected 5 configs & 5 servers, got configs=%d servers=%d (%+v)", rep.ConfigsScanned, len(rep.Servers), rep.Servers)
+		}
+		seen := map[string]bool{}
+		for _, s := range rep.Servers {
+			seen[s.Name] = true
+		}
+		for _, name := range []string{"oc-ws", "oc-home", "kiro-s", "trae-s", "aq-s"} {
+			if !seen[name] {
+				t.Errorf("missing discovered server %q (got %+v)", name, seen)
+			}
+		}
+		if _, err := readConfigBounded(filepath.Join(ws, "opencode.json"), 10); err == nil {
+			t.Fatal("expected readConfigBounded to reject oversized file")
 		}
 	})
 }

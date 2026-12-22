@@ -3,6 +3,7 @@ package scan
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -131,6 +132,10 @@ func Run(opts Options) (*Report, error) {
 		configCandidate{"Project", "Windsurf", filepath.Join(ws, ".windsurf", "mcp_config.json"), "json_mcp"},
 		configCandidate{"Project", "Antigravity", filepath.Join(ws, ".agents", "mcp_config.json"), "json_mcp"},
 		configCandidate{"Project", "Gemini CLI", filepath.Join(ws, ".gemini", "settings.json"), "json_mcp"},
+		configCandidate{"Project", "OpenCode", filepath.Join(ws, "opencode.json"), "json_mcp"},
+		configCandidate{"Project", "OpenCode", filepath.Join(ws, ".opencode", "opencode.json"), "json_mcp"},
+		configCandidate{"Project", "Kiro", filepath.Join(ws, ".kiro", "settings", "mcp.json"), "json_mcp"},
+		configCandidate{"Project", "Trae", filepath.Join(ws, ".trae", "mcp.json"), "json_mcp"},
 	)
 
 	if opts.IncludeHome && home != "" {
@@ -145,6 +150,10 @@ func Run(opts Options) (*Report, error) {
 			configCandidate{"User", "Antigravity", filepath.Join(home, ".gemini", "config", "mcp_config.json"), "json_mcp"},
 			configCandidate{"User", "Antigravity", filepath.Join(home, ".gemini", "antigravity", "mcp_config.json"), "json_mcp"},
 			configCandidate{"User", "OpenClaw", filepath.Join(home, ".openclaw", "openclaw.json"), "json_mcp"},
+			configCandidate{"User", "OpenCode", filepath.Join(home, ".config", "opencode", "opencode.json"), "json_mcp"},
+			configCandidate{"User", "Kiro", filepath.Join(home, ".kiro", "settings", "mcp.json"), "json_mcp"},
+			configCandidate{"User", "Trae", filepath.Join(home, ".trae", "mcp.json"), "json_mcp"},
+			configCandidate{"User", "Amazon Q", filepath.Join(home, ".aws", "amazonq", "mcp.json"), "json_mcp"},
 		)
 		switch runtime.GOOS {
 		case "windows":
@@ -181,7 +190,7 @@ func Run(opts Options) (*Report, error) {
 			continue
 		}
 		seenPaths[clean] = true
-		data, err := os.ReadFile(clean)
+		data, err := readConfigBounded(clean, 16<<20)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -232,6 +241,18 @@ func Run(opts Options) (*Report, error) {
 	checkCrossServerShadowing(rep)
 
 	return rep, nil
+}
+
+func readConfigBounded(path string, maxBytes int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err == nil && (st.IsDir() || st.Size() > maxBytes) {
+		return nil, fmt.Errorf("skipping directory or oversized config %q", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxBytes))
 }
 
 func scanJSONMCPConfig(rep *Report, scope, client, path string, data []byte) {
