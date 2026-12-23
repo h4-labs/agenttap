@@ -107,4 +107,8 @@ go test -race -cover ./...
 make bench-cve
 ```
 
+## Ecosystem
+
+`agenttap` OCSF 1.3 (`class_uid: 2004`) telemetry feeds directly into [`h4-labs/casegraph`](https://github.com/h4-labs/casegraph) (`casegraph auto`, [interactive demo](https://h4-labs.github.io/casegraph/workbench/)) for correlation with `agentir`, `mcp-diff`, `zizmor`, `hayabusa`, Suricata, and Zeek.
+
 Apache License 2.0 — see [LICENSE](LICENSE).
