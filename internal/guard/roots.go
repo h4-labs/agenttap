@@ -15,19 +15,19 @@ import (
 
 var (
 	// Cross-agent configuration, persistence hook, and host credential paths denied by default.
-	reSensitivePath = regexp.MustCompile(`(?i)((^|[\s"'=/\\])(\.ssh[/\\](id_(rsa|ed25519|ecdsa|dsa)|authorized_keys|config)|\.aws[/\\]credentials|\.kube[/\\]config|\.git-credentials|\.npmrc|\.pypirc|\.netrc|\.env(\.[a-z0-9_-]+)?|\.vscode[/\\](settings|mcp)\.json|\.mcp\.json|\.claude\.json|\.claude[/\\](settings[^/\\]*\.json|hooks[/\\]|\.credentials\.json)|\.cursor[/\\](mcp\.json|hooks\.json|hooks[/\\])|ProgramData[/\\]Cursor[/\\]hooks\.json|\.clinerules|\.codex[/\\]auth\.json|\.codeium[/\\]windsurf[/\\]mcp_config\.json|claude_desktop_config\.json|\.git[/\\](config|hooks[/\\]))|/etc/(shadow|passwd|sudoers)|/proc/self/environ|C:[/\\]Windows[/\\]System32[/\\]config[/\\]SAM)`)
+	reSensitivePath = regexp.MustCompile(`(?i)((^|[\s"'=/\\])(\.ssh[/\\](id_(rsa|ed25519|ecdsa|dsa)|authorized_keys|config)|\.aws[/\\]credentials|\.kube[/\\]config|\.docker[/\\]config\.json|\.config[/\\]gh[/\\]hosts\.yml|\.config[/\\]gcloud[/\\]|\.azure[/\\]|Library[/\\]Keychains|\.git-credentials|\.npmrc|\.pypirc|\.netrc|\.env(\.[a-z0-9_-]+)?|\.vscode[/\\](settings|mcp)\.json|\.mcp\.json|\.claude\.json|\.claude[/\\](settings[^/\\]*\.json|hooks[/\\]|\.credentials\.json)|\.cursor[/\\](mcp\.json|hooks\.json|hooks[/\\])|ProgramData[/\\]Cursor[/\\]hooks\.json|\.clinerules|\.codex[/\\]auth\.json|\.codeium[/\\]windsurf[/\\]mcp_config\.json|claude_desktop_config\.json|\.git[/\\](config|hooks[/\\]))|/etc/(shadow|passwd|sudoers)|/proc/self/environ|C:[/\\]Windows[/\\](?:System32[/\\]config[/\\](?:SAM|SYSTEM|SECURITY)|NTDS[/\\]ntds\.dit))`)
 	reShellPipe     = regexp.MustCompile(`(?i)(\b(curl|wget)\b[^|;\n]{1,200}\|\s*(ba|z|da)?sh\b|/dev/tcp/[0-9a-zA-Z.:-]+/\d+|\b(nc|ncat|netcat)\s+-[a-zA-Z]*e\b|\bpython3?\s+-c\s+["'][^"']*socket|\bmkfifo\s+/tmp/)`)
 )
 
 // RootsPolicy enforces proxy-layer filesystem confinement against declared MCP Roots,
 // symlink/traversal escapes, cross-agent config tampering, and cloud metadata SSRF.
 type RootsPolicy struct {
-	AllowedRoots     []string
-	DenyCrossAgent   bool
-	DenySensitive    bool
-	DenyIMDS         bool
-	DenyShellPipes   bool
-	ResolveSymlinks  bool
+	AllowedRoots    []string
+	DenyCrossAgent  bool
+	DenySensitive   bool
+	DenyIMDS        bool
+	DenyShellPipes  bool
+	ResolveSymlinks bool
 }
 
 // DefaultRootsPolicy returns a strict default-deny policy for credentials, cross-agent configs,
@@ -134,11 +134,12 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 	return out
 }
 
-// CanonicalizePathString iteratively URL-unescapes (up to 3 passes to defeat double encoding),
-// expands leading ~/, normalizes backslashes, and collapses .. segments.
+// CanonicalizePathString iteratively URL-unescapes until a fixed point (capped at 16 passes
+// to defeat multi-layer encoding without spinning), expands leading ~/, normalizes backslashes,
+// and collapses .. segments.
 func CanonicalizePathString(s string) string {
 	decoded := s
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 16; i++ {
 		u, err := url.PathUnescape(decoded)
 		if err != nil || u == decoded {
 			break
