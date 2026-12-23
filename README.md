@@ -18,7 +18,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agenttap
 
 # Go
-go install github.com/h4-labs/agenttap/cmd/agenttap@v0.7.1
+go install github.com/h4-labs/agenttap/cmd/agenttap@v0.7.4
 
 # Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, OpenClaw configs & SKILL.md
 agenttap --format html --out agenttap-report.html
@@ -28,7 +28,7 @@ agenttap demo
 ```
 
 ```text
-agenttap 0.7.1 — offline security simulation (zero network, zero cloud)
+agenttap 0.7.4 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
@@ -72,7 +72,7 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
 
 ### 3. Gate CI/CD & Pre-Commit
 ```yaml
-- uses: h4-labs/agenttap@v0.7.1
+- uses: h4-labs/agenttap@v0.7.4
   with:
     mode: scan
     scan-path: "."

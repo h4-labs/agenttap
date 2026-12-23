@@ -134,10 +134,15 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 	return out
 }
 
-// CanonicalizePathString URL-unescapes, expands leading ~/, normalizes backslashes, and collapses .. segments.
+// CanonicalizePathString iteratively URL-unescapes (up to 3 passes to defeat double encoding),
+// expands leading ~/, normalizes backslashes, and collapses .. segments.
 func CanonicalizePathString(s string) string {
 	decoded := s
-	if u, err := url.PathUnescape(s); err == nil && u != "" {
+	for i := 0; i < 3; i++ {
+		u, err := url.PathUnescape(decoded)
+		if err != nil || u == decoded {
+			break
+		}
 		decoded = u
 	}
 	slashed := strings.ReplaceAll(decoded, `\`, `/`)

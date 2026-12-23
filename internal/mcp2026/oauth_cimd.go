@@ -130,6 +130,8 @@ func ValidateOAuthIssuerAndAudience(expectedIssuer, tokenIssuer, canonicalResour
 var (
 	prefixCGNAT      = netip.MustParsePrefix("100.64.0.0/10")
 	prefixSiteLocal6 = netip.MustParsePrefix("fec0::/10")
+	prefixNAT64Well  = netip.MustParsePrefix("64:ff9b::/96")
+	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48")
 	prefixDocV4_1    = netip.MustParsePrefix("192.0.2.0/24")
 	prefixDocV4_2    = netip.MustParsePrefix("198.51.100.0/24")
 	prefixDocV4_3    = netip.MustParsePrefix("203.0.113.0/24")
@@ -146,6 +148,7 @@ func isNonPublicOrReserved(ip netip.Addr) bool {
 		return true
 	}
 	if prefixCGNAT.Contains(ip) || prefixSiteLocal6.Contains(ip) ||
+		prefixNAT64Well.Contains(ip) || prefixNAT64Local.Contains(ip) ||
 		prefixDocV4_1.Contains(ip) || prefixDocV4_2.Contains(ip) ||
 		prefixDocV4_3.Contains(ip) || prefixBenchV4.Contains(ip) {
 		return true
@@ -154,30 +157,49 @@ func isNonPublicOrReserved(ip netip.Addr) bool {
 }
 
 // parseAnyIP parses standard IPv4/IPv6 as well as single-integer (decimal/hex/octal)
-// and dotted octal/hex IPv4 literals commonly used to bypass naive SSRF filters.
+// and 2/3/4-part inet_aton shorthand/alternate-base IPv4 literals commonly used to bypass naive SSRF filters.
 func parseAnyIP(host string) (netip.Addr, bool) {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.Unmap(), true
 	}
-	// Single 32-bit integer form (e.g., 2852039166 or 0xa9fea9fe or 025177524776).
-	if v, err := strconv.ParseUint(host, 0, 32); err == nil {
-		b := [4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
-		return netip.AddrFrom4(b), true
-	}
-	// Dotted alternate-base IPv4 (e.g., 0xa9.0xfe.0xa9.0xfe or 0251.0376.0251.0376).
 	parts := strings.Split(host, ".")
-	if len(parts) == 4 {
-		var b [4]byte
-		for i, p := range parts {
-			v, err := strconv.ParseUint(p, 0, 8)
-			if err != nil {
+	if len(parts) < 1 || len(parts) > 4 {
+		return netip.Addr{}, false
+	}
+	vals := make([]uint64, len(parts))
+	for i, p := range parts {
+		if p == "" {
+			return netip.Addr{}, false
+		}
+		v, err := strconv.ParseUint(p, 0, 32)
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		vals[i] = v
+	}
+	var ip uint32
+	switch len(vals) {
+	case 1:
+		ip = uint32(vals[0])
+	case 2:
+		if vals[0] > 0xff || vals[1] > 0xffffff {
+			return netip.Addr{}, false
+		}
+		ip = uint32(vals[0]<<24 | vals[1])
+	case 3:
+		if vals[0] > 0xff || vals[1] > 0xff || vals[2] > 0xffff {
+			return netip.Addr{}, false
+		}
+		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2])
+	case 4:
+		for _, v := range vals {
+			if v > 0xff {
 				return netip.Addr{}, false
 			}
-			b[i] = byte(v)
 		}
-		return netip.AddrFrom4(b), true
+		ip = uint32(vals[0]<<24 | vals[1]<<16 | vals[2]<<8 | vals[3])
 	}
-	return netip.Addr{}, false
+	return netip.AddrFrom4([4]byte{byte(ip >> 24), byte(ip >> 16), byte(ip >> 8), byte(ip)}), true
 }
 
 // JWTClaims holds extracted OAuth 2.1 token claims for issuer, subject, and audience checks.
