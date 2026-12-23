@@ -2,6 +2,8 @@ package guard
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -10,6 +12,14 @@ import (
 
 	"github.com/h4-labs/agenttap/internal/mcp2026"
 )
+
+// SecretFingerprint12 returns a stable 12-hex lowercase SHA-256 prefix matching
+// agentir and casegraph so cross-tool correlation joins identical credentials
+// without ever emitting raw secret bytes.
+func SecretFingerprint12(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:6])
+}
 
 type secretRule struct {
 	id       string
@@ -52,10 +62,11 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 	recordMatch := func(r secretRule, m string) {
 		matchedVals[m] = true
 		out = append(out, mcp2026.Violation{
-			RuleID:   r.id,
-			Severity: r.severity,
-			Title:    fmt.Sprintf("%s Detected in Wire Traffic", r.name),
-			Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f)", maskPreview(m), len(m), ShannonEntropy(m)),
+			RuleID:      r.id,
+			Severity:    r.severity,
+			Title:       fmt.Sprintf("%s Detected in Wire Traffic", r.name),
+			Detail:      fmt.Sprintf("matched %s (len=%d, entropy=%.2f)", maskPreview(m), len(m), ShannonEntropy(m)),
+			Fingerprint: SecretFingerprint12(m),
 		})
 	}
 
@@ -94,10 +105,11 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 				}
 				seenEnt[val] = true
 				out = append(out, mcp2026.Violation{
-					RuleID:   "DLP-ENTROPY-001",
-					Severity: "HIGH",
-					Title:    "High-Entropy Credential Assignment Detected",
-					Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(val), len(val), ent, entropyThreshold),
+					RuleID:      "DLP-ENTROPY-001",
+					Severity:    "HIGH",
+					Title:       "High-Entropy Credential Assignment Detected",
+					Detail:      fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(val), len(val), ent, entropyThreshold),
+					Fingerprint: SecretFingerprint12(val),
 				})
 			}
 		}
@@ -164,10 +176,11 @@ func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map
 					if ent := ShannonEntropy(updated); ent >= entropyThreshold {
 						seenEnt[updated] = true
 						extra = append(extra, mcp2026.Violation{
-							RuleID:   "DLP-ENTROPY-001",
-							Severity: "HIGH",
-							Title:    "High-Entropy Credential Assignment Detected",
-							Detail:   fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(updated), len(updated), ent, entropyThreshold),
+							RuleID:      "DLP-ENTROPY-001",
+							Severity:    "HIGH",
+							Title:       "High-Entropy Credential Assignment Detected",
+							Detail:      fmt.Sprintf("matched %s (len=%d, entropy=%.2f >= %.2f)", maskPreview(updated), len(updated), ent, entropyThreshold),
+							Fingerprint: SecretFingerprint12(updated),
 						})
 					}
 				}

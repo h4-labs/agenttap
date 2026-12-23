@@ -25,10 +25,11 @@ const (
 
 // Violation describes a deterministic MCP 2026-07-28 protocol or header invariant violation.
 type Violation struct {
-	RuleID   string `json:"rule_id"`
-	Severity string `json:"severity"`
-	Title    string `json:"title"`
-	Detail   string `json:"detail"`
+	RuleID      string `json:"rule_id"`
+	Severity    string `json:"severity"`
+	Title       string `json:"title"`
+	Detail      string `json:"detail"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // ValidateStreamableRequest checks strict MCP 2026-07-28 Streamable HTTP invariants:

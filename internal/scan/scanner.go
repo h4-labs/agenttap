@@ -37,6 +37,7 @@ type Finding struct {
 	Title       string `json:"title"`
 	Detail      string `json:"detail"`
 	Remediation string `json:"remediation,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 // DiscoveredServer captures a configured MCP server entry found on disk.
@@ -431,6 +432,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Title:       "Plaintext Secret Stored in MCP Config Environment",
 				Detail:      fmt.Sprintf("server %q env var %q contains a static credential (%s)", srvName, k, violations[0].RuleID),
 				Remediation: "Inject credentials via OS keychain, secret manager, or short-lived environment placeholders.",
+				Fingerprint: violations[0].Fingerprint,
 			})
 		}
 	}
@@ -447,6 +449,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Title:       "Plaintext Token Stored in MCP HTTP Headers",
 				Detail:      fmt.Sprintf("server %q header %q contains an embedded credential (%s)", srvName, k, violations[0].RuleID),
 				Remediation: "Use OAuth 2.1 / CIMD or runtime environment injection instead of hardcoded tokens in mcp.json.",
+				Fingerprint: violations[0].Fingerprint,
 			})
 		}
 	}
@@ -463,6 +466,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Title:       "Plaintext Credential Embedded in MCP Endpoint URL",
 				Detail:      fmt.Sprintf("server %q url contains an embedded credential (%s)", srvName, violations[0].RuleID),
 				Remediation: "Remove authentication tokens from URL query strings and pass them via secret-backed headers or OAuth 2.1.",
+				Fingerprint: violations[0].Fingerprint,
 			})
 		}
 	}
@@ -482,6 +486,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Title:       "Plaintext Credential Passed in MCP Server Arguments",
 				Detail:      fmt.Sprintf("server %q args contain an embedded credential (%s)", srvName, violations[0].RuleID),
 				Remediation: "Pass credentials via OS keychain or secret-backed environment variables instead of literal args[].",
+				Fingerprint: violations[0].Fingerprint,
 			})
 			break
 		}
@@ -851,6 +856,10 @@ func (r *Report) ToSARIF(toolVersion string) ([]byte, error) {
 		if rel, err := filepath.Rel(r.Workspace, f.File); err == nil && !strings.HasPrefix(rel, "..") {
 			uri = filepath.ToSlash(rel)
 		}
+		var pf map[string]string
+		if f.Fingerprint != "" {
+			pf = map[string]string{"secretSha256Prefix": f.Fingerprint}
+		}
 		results = append(results, conformance.SARIFResult{
 			RuleID:  f.RuleID,
 			Level:   level,
@@ -860,6 +869,7 @@ func (r *Report) ToSARIF(toolVersion string) ([]byte, error) {
 					ArtifactLocation: conformance.SARIFArtifactLocation{URI: uri},
 				},
 			}},
+			PartialFingerprints: pf,
 		})
 	}
 	if rules == nil {

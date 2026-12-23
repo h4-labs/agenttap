@@ -1,6 +1,8 @@
 package guard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -98,5 +100,27 @@ func TestSchemaPinAndDLP(t *testing.T) {
 	}
 	if strings.Contains(string(outEsc), "IOSFODNN7EXAMPLE") || strings.Contains(string(outEsc), "wZ3^nB7") {
 		t.Fatalf("expected unicode-escaped secrets to be scrubbed, got %s", string(outEsc))
+	}
+
+	// Verify canonical 12-hex SHA-256 fingerprint matches agentir/casegraph without raw leakage.
+	awsKey := "AKIA" + "IOSFODNN7EXAMPLE"
+	wantAWSSum := sha256.Sum256([]byte(awsKey))
+	wantAWSFP := hex.EncodeToString(wantAWSSum[:6])
+	foundAWS := false
+	for _, v := range escV {
+		if v.RuleID == "DLP-AWS-001" {
+			foundAWS = true
+			if v.Fingerprint != wantAWSFP {
+				t.Fatalf("DLP-AWS-001 fingerprint mismatch: got %q want %q", v.Fingerprint, wantAWSFP)
+			}
+		}
+	}
+	if !foundAWS {
+		t.Fatalf("expected DLP-AWS-001 in violations, got %+v", escV)
+	}
+	entSum := sha256.Sum256([]byte("xK9#mP2$vL8@qR5!wZ3^nB7&tY4*uF6"))
+	wantEntFP := hex.EncodeToString(entSum[:6])
+	if dlpV[0].Fingerprint != wantEntFP {
+		t.Fatalf("DLP-ENTROPY-001 fingerprint mismatch: got %q want %q", dlpV[0].Fingerprint, wantEntFP)
 	}
 }

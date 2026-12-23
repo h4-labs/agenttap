@@ -1,6 +1,8 @@
 package scan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -80,6 +82,31 @@ func TestScanJSONMCPConfigV071(t *testing.T) {
 		}
 		if len(rep.Findings) != 1 || rep.Findings[0].RuleID != "SCAN-SEC-001" || rep.Findings[0].Server != "url-secret" {
 			t.Fatalf("unexpected findings: %+v", rep.Findings)
+		}
+		ghSum := sha256.Sum256([]byte("ghp_URLCANARY1234567890ABCDEFGHIJKLMNOPQ"))
+		wantFP := hex.EncodeToString(ghSum[:6])
+		if rep.Findings[0].Fingerprint != wantFP {
+			t.Fatalf("SCAN-SEC-001 fingerprint mismatch: got %q want %q", rep.Findings[0].Fingerprint, wantFP)
+		}
+		sarifBytes, err := rep.ToSARIF("0.7.5")
+		if err != nil {
+			t.Fatalf("ToSARIF: %v", err)
+		}
+		if strings.Contains(string(sarifBytes), "ghp_URLCANARY1234567890ABCDEFGHIJKLMNOPQ") {
+			t.Fatal("raw url secret leaked into SARIF")
+		}
+		var parsed struct {
+			Runs []struct {
+				Results []struct {
+					PartialFingerprints map[string]string `json:"partialFingerprints"`
+				} `json:"results"`
+			} `json:"runs"`
+		}
+		if err := json.Unmarshal(sarifBytes, &parsed); err != nil {
+			t.Fatalf("unmarshal sarif: %v", err)
+		}
+		if gotFP := parsed.Runs[0].Results[0].PartialFingerprints["secretSha256Prefix"]; gotFP != wantFP {
+			t.Fatalf("SARIF secretSha256Prefix mismatch: got %q want %q", gotFP, wantFP)
 		}
 	})
 
