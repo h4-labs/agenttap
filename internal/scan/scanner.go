@@ -53,16 +53,16 @@ type DiscoveredServer struct {
 
 // Report aggregates all discovered MCP configs, skills, and findings across the workstation/repo.
 type Report struct {
-	GeneratedAt   string             `json:"generatedAt"`
-	Workspace     string             `json:"workspace"`
-	ConfigsScanned int               `json:"configsScanned"`
-	SkillsScanned int                `json:"skillsScanned"`
-	Servers       []DiscoveredServer `json:"servers"`
-	Findings      []Finding          `json:"findings"`
-	CriticalCount int                `json:"criticalCount"`
-	HighCount     int                `json:"highCount"`
-	MediumCount   int                `json:"mediumCount"`
-	LowCount      int                `json:"lowCount"`
+	GeneratedAt    string             `json:"generatedAt"`
+	Workspace      string             `json:"workspace"`
+	ConfigsScanned int                `json:"configsScanned"`
+	SkillsScanned  int                `json:"skillsScanned"`
+	Servers        []DiscoveredServer `json:"servers"`
+	Findings       []Finding          `json:"findings"`
+	CriticalCount  int                `json:"criticalCount"`
+	HighCount      int                `json:"highCount"`
+	MediumCount    int                `json:"mediumCount"`
+	LowCount       int                `json:"lowCount"`
 }
 
 func (r *Report) addFinding(f Finding) {

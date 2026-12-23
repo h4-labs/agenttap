@@ -99,9 +99,9 @@ func (c Config) effectiveMaxFrameBytes() int {
 }
 
 type rateLimiter struct {
-	mu     sync.Mutex
-	limit  int
-	hits   map[string][]int64
+	mu    sync.Mutex
+	limit int
+	hits  map[string][]int64
 }
 
 func newRateLimiter(limitPerMin int) *rateLimiter {

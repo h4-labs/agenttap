@@ -201,10 +201,10 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 
 	asBase := strings.TrimRight(authServers[0], "/")
 	var asMeta struct {
-		Issuer                           string   `json:"issuer"`
-		CodeChallengeMethodsSupported    []string `json:"code_challenge_methods_supported"`
-		RegistrationEndpoint             string   `json:"registration_endpoint"`
-		ClientIDMetadataDocumentSupported bool    `json:"client_id_metadata_document_supported"`
+		Issuer                            string   `json:"issuer"`
+		CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+		RegistrationEndpoint              string   `json:"registration_endpoint"`
+		ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported"`
 	}
 	fetchedAS := false
 	for _, wk := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {

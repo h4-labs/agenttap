@@ -19,12 +19,12 @@ import (
 // StdioProxy transparently wraps a local stdio MCP server (such as @modelcontextprotocol/server-filesystem
 // or `velociraptor mcp`), inspecting bidirectional JSON-RPC 2.0 frames and emitting OCSF JSONL telemetry.
 type StdioProxy struct {
-	Cfg            Config
-	Pin            *guard.SchemaPin
-	Taint          *guard.TaintTracker
-	RL             *rateLimiter
-	mu             sync.Mutex
-	translatedIDs  map[string]string
+	Cfg           Config
+	Pin           *guard.SchemaPin
+	Taint         *guard.TaintTracker
+	RL            *rateLimiter
+	mu            sync.Mutex
+	translatedIDs map[string]string
 }
 
 func NewStdioProxy(cfg Config) *StdioProxy {

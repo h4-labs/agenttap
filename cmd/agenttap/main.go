@@ -93,31 +93,31 @@ Usage:
 }
 
 type proxyFlags struct {
-	policyPath          string
-	enforce             bool
-	redact              bool
-	roots               string
-	allowedHosts        string
-	allowedOrigins      string
-	sigmaDir            string
-	ocsfPath            string
-	hmacKey             string
-	lockfile            string
-	stateHandleKey      string
-	expectedIssuer      string
-	expectedAudience    string
-	requireBearer       bool
-	jwtHMACSecret       string
-	jwtPubKeyPEMPath    string
-	allowSamplingTools  bool
-	allowElicitHosts    string
-	bridgeProtocol      string
-	strictSchema        bool
-	readOnlyOnly        bool
-	denyDestructive     bool
-	taintGuard          bool
-	rateLimit           int
-	agentName           string
+	policyPath         string
+	enforce            bool
+	redact             bool
+	roots              string
+	allowedHosts       string
+	allowedOrigins     string
+	sigmaDir           string
+	ocsfPath           string
+	hmacKey            string
+	lockfile           string
+	stateHandleKey     string
+	expectedIssuer     string
+	expectedAudience   string
+	requireBearer      bool
+	jwtHMACSecret      string
+	jwtPubKeyPEMPath   string
+	allowSamplingTools bool
+	allowElicitHosts   string
+	bridgeProtocol     string
+	strictSchema       bool
+	readOnlyOnly       bool
+	denyDestructive    bool
+	taintGuard         bool
+	rateLimit          int
+	agentName          string
 }
 
 func registerCommonProxyFlags(fs *flag.FlagSet, pf *proxyFlags) {

@@ -23,8 +23,8 @@ func TestRunOAuth_CompliantAndMissingPKCE(t *testing.T) {
 			})
 		case "/.well-known/oauth-authorization-server":
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"issuer":                            srvURL,
-				"code_challenge_methods_supported":  []string{"S256"},
+				"issuer":                                srvURL,
+				"code_challenge_methods_supported":      []string{"S256"},
 				"client_id_metadata_document_supported": true,
 			})
 		default:
