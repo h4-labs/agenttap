@@ -245,8 +245,15 @@ func (rp RootsPolicy) escapesAllowedRoots(candidate string) (bool, string) {
 		return false
 	}
 
-	if filepath.IsAbs(nativeCand) {
+	// On Windows, a leading "/" or "\" is drive-rooted (not workspace-relative);
+	// filepath.Join would strip it and falsely keep the path inside AllowedRoots.
+	if filepath.IsAbs(nativeCand) || strings.HasPrefix(candidate, "/") {
 		absCand := nativeCand
+		if !filepath.IsAbs(absCand) {
+			if a, err := filepath.Abs(nativeCand); err == nil {
+				absCand = a
+			}
+		}
 		if rp.ResolveSymlinks {
 			if resolved, err := evalExistingSymlinks(absCand); err == nil {
 				absCand = resolved
