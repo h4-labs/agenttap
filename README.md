@@ -1,10 +1,12 @@
 # agenttap
 
-**Every MCP server on your workstation runs with your user privileges — and OS telemetry cannot see inside JSON-RPC pipes or remote tool calls.**
+[![CI](https://github.com/h4-labs/agenttap/actions/workflows/ci.yml/badge.svg)](https://github.com/h4-labs/agenttap/actions/workflows/ci.yml)
 
-When a local skill file injects hidden Unicode instructions, a remote server mutates a tool description mid-session ("rug pull"), or an agent passes `--output=/tmp/pwned` or `SELECT E'\''; DROP TABLE` into a supposedly read-only tool, traditional EDRs only see `node` or `python` talking to a pipe.
+Every MCP server on your workstation runs with your user privileges, and OS telemetry cannot see inside JSON-RPC pipes or remote tool calls.
 
-`agenttap` is a single static Go binary (`CGO_ENABLED=0`, zero dependencies, no cloud APIs or LLM judge) that audits your MCP setup in seconds and blocks attacks inline in **< 0.1 ms**.
+When a local skill file injects hidden Unicode instructions, a remote server mutates a tool description mid-session, or an agent passes `--output=/tmp/pwned` or `SELECT E'\''; DROP TABLE` into a supposedly read-only tool, traditional EDRs only see `node` or `python` talking to a pipe.
+
+`agenttap` audits local MCP configs and `SKILL.md` files offline and proxies `stdio` / HTTP MCP traffic inline with sub-millisecond rule checks, no cloud APIs, and no LLM judge.
 
 ## Install & Run in 10 Seconds
 
@@ -18,7 +20,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agenttap
 
 # Go
-go install github.com/h4-labs/agenttap/cmd/agenttap@v0.7.4
+go install github.com/h4-labs/agenttap/cmd/agenttap@v0.7.5
 
 # Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, OpenClaw configs & SKILL.md
 agenttap --format html --out agenttap-report.html
@@ -28,7 +30,7 @@ agenttap demo
 ```
 
 ```text
-agenttap 0.7.4 — offline security simulation (zero network, zero cloud)
+agenttap 0.7.5 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
@@ -42,7 +44,7 @@ OCSF-CHAIN        SHA-256 + HMAC-SHA256 record_integrity seal           VERIFIED
 
 ---
 
-## Three Ways Teams Use `agenttap`
+## Usage Modes
 
 ### 1. Audit Local Workstations & `SKILL.md` Files (Zero Config)
 Run `agenttap` (alias for `agenttap scan`) with no flags to inspect 4 scopes (`System`, `User`, `Project`, `Extension`) including Codex TOML configs, `.claude/`, `.cursor/`, `.mcp.json`, and skill/hook files:
@@ -72,7 +74,7 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
 
 ### 3. Gate CI/CD & Pre-Commit
 ```yaml
-- uses: h4-labs/agenttap@v0.7.4
+- uses: h4-labs/agenttap@v0.7.5
   with:
     mode: scan
     scan-path: "."
@@ -93,7 +95,7 @@ See [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) for local git hooks and [
 
 | Benchmark / Audit | Result | Source |
 |---|---|---|
-| Reproducible CVE & Attack Suite | **16/16 attacks blocked (100% TPR)** · **0/50 benign FPs (0.0% FPR)** · `make bench-cve` | [docs/cve-benchmark.md](docs/cve-benchmark.md) |
+| Reproducible Synthetic Corpus | 16/16 seeded attack fixtures blocked, 0/50 benign fixture FPs (`make bench-cve`; not a claim of real-world 0% FPR) | [docs/cve-benchmark.md](docs/cve-benchmark.md) |
 | Live Official MCP Registry Audit | **5,000 active servers audited**: **94.1%** remote, **62.8%** without source repo, **122** unflagged secret headers | [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) |
 | Latency & >10 MB Stdio Stability | `209 ns` taint · `2.3 µs` SQL lexer · `3.8 µs` 19-rule Sigma · 10 MB frame no-deadlock | [docs/benchmarks.md](docs/benchmarks.md) |
 | Official `go-sdk` & Velociraptor Interop | Live `lock` / `verify` / `conformance` / OCSF `replay` walkthroughs | [docs/interop-go-sdk.md](docs/interop-go-sdk.md) · [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) |
@@ -107,8 +109,6 @@ go test -race -cover ./...
 make bench-cve
 ```
 
-## Ecosystem
-
-`agenttap` OCSF 1.3 (`class_uid: 2004`) telemetry feeds directly into [`h4-labs/casegraph`](https://github.com/h4-labs/casegraph) (`casegraph auto`, [interactive demo](https://h4-labs.github.io/casegraph/workbench/)) for correlation with `agentir`, `mcp-diff`, `zizmor`, `hayabusa`, Suricata, and Zeek.
+## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
