@@ -96,7 +96,7 @@ See [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) for local git hooks and [
 | Benchmark / Audit | Result | Source |
 |---|---|---|
 | Reproducible Synthetic Corpus | 16/16 seeded attack fixtures blocked, 0/50 benign fixture FPs (`make bench-cve`; not a claim of real-world 0% FPR) | [docs/cve-benchmark.md](docs/cve-benchmark.md) |
-| Live Official MCP Registry Audit | **5,000 active servers audited**: **94.1%** remote, **62.8%** without source repo, **122** unflagged secret headers | [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) |
+| Live Official MCP Registry Audit | Earlier **5,000-server slice**: 94.1% remote, 62.8% without repo, 122 unflagged secret headers — see [`h4-labs/mcp-diff`](https://h4-labs.github.io/mcp-diff/) for the exhaustive **103,983-server census** (`72.3%` remote, `40.3%` without repo, `425` unflagged secret headers; `0.97%` OCI pinned) | [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) |
 | Latency & >10 MB Stdio Stability | `p50=50.9 µs / p95=63 µs / p99=139.7 µs` full `StdioProxy` frame check (`n=1,000`, `i9-12900`) · `209 ns` taint · `2.3 µs` SQL lexer · `3.8 µs` 19-rule Sigma · 10 MB frame no-deadlock | [docs/benchmarks.md](docs/benchmarks.md) · [`internal/proxy/bench_test.go`](internal/proxy/bench_test.go) |
 | Official `go-sdk` & Velociraptor Interop | Live `lock` / `verify` / `conformance` / OCSF `replay` walkthroughs | [docs/interop-go-sdk.md](docs/interop-go-sdk.md) · [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) |
 | Explicit Out-of-Scope Limits | Out-of-band OS syscalls (pair with `--with-srt`), prose persuasion NLP, live JWKS polling | [docs/comparison.md](docs/comparison.md) |
