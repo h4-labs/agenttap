@@ -446,7 +446,7 @@ func auditToolDefs(rep *Report, tools []guard.ToolDef) {
 			Title:       "No Hidden or Bidi Control Unicode in Tool Metadata",
 			Status:      StatusFail,
 			Detail:      strings.Join(unicodeHits, "; "),
-			Remediation: "Strip invisible/bidi Unicode characters (U+200B..U+200F, U+202A..U+202E, U+E0000..U+E007F) from tool descriptions and titles.",
+			Remediation: "Strip invisible/bidi Unicode characters (U+200B..U+200F, U+202A..U+202E, U+2060..U+2064, U+2066..U+2069, U+FEFF, U+E0000..U+E007F) from tool descriptions and titles.",
 		})
 	} else {
 		rep.add(CheckResult{
@@ -527,7 +527,10 @@ func (r Report) FormatMarkdown() string {
 	fmt.Fprintf(&b, "- **Summary:** %d PASS · %d FAIL · %d WARN · %d SKIP\n\n", r.Passed, r.Failed, r.Warned, r.Skipped)
 	fmt.Fprintf(&b, "| Rule ID | Severity | Status | Detail |\n|---|---|---|---|\n")
 	for _, c := range r.Checks {
-		fmt.Fprintf(&b, "| `%s` | %s | **%s** | %s |\n", c.RuleID, c.Severity, c.Status, c.Detail)
+		esc := func(s string) string {
+			return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(s, "\r", " "), "\n", " "), "|", `\|`)
+		}
+		fmt.Fprintf(&b, "| `%s` | %s | **%s** | %s |\n", esc(c.RuleID), esc(c.Severity), esc(string(c.Status)), esc(c.Detail))
 	}
 	return b.String()
 }
