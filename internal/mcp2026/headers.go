@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 )
@@ -118,6 +119,13 @@ func ValidateStreamableRequest(req *http.Request, body []byte) []Violation {
 			Title:    "Missing Required Mcp-Method Header",
 			Detail:   fmt.Sprintf("protocol %s requires Mcp-Method header for call %q", protoVer, bodyMethod),
 		})
+	} else if hdrMethodPresent && !isHeaderSafe(hdrMethod) {
+		out = append(out, Violation{
+			RuleID:   "MCP-2026-HDR-007",
+			Severity: "CRITICAL",
+			Title:    "Unsafe Characters in Mcp-Method Header",
+			Detail:   fmt.Sprintf("Mcp-Method %q contains non-ASCII or control bytes", hdrMethod),
+		})
 	} else if hdrMethodPresent && hdrMethod != bodyMethod {
 		out = append(out, Violation{
 			RuleID:   "MCP-2026-HDR-003",
@@ -145,8 +153,14 @@ func ValidateStreamableRequest(req *http.Request, body []byte) []Violation {
 				Detail:   fmt.Sprintf("method %q requires Mcp-Name header under %s", bodyMethod, protoVer),
 			})
 		} else if hdrNamePresent {
-			decodedName, ok := DecodeHeaderValue(hdrName)
-			if !ok {
+			if !isHeaderSafe(hdrName) {
+				out = append(out, Violation{
+					RuleID:   "MCP-2026-HDR-007",
+					Severity: "CRITICAL",
+					Title:    "Unsafe Characters in Mcp-Name Header",
+					Detail:   fmt.Sprintf("Mcp-Name %q contains non-ASCII or control bytes", hdrName),
+				})
+			} else if decodedName, ok := DecodeHeaderValue(hdrName); !ok {
 				out = append(out, Violation{
 					RuleID:   "MCP-2026-HDR-005",
 					Severity: "CRITICAL",
@@ -161,6 +175,14 @@ func ValidateStreamableRequest(req *http.Request, body []byte) []Violation {
 					Detail:   fmt.Sprintf("Mcp-Name %q does not match JSON-RPC target %q", decodedName, bodyName),
 				})
 			}
+		}
+		if _, dupParams, perr := parseStrictTopObject(top["params"]); perr == nil && len(dupParams) > 0 && !hasAnyParamHeader(req.Header) {
+			out = append(out, Violation{
+				RuleID:   "MCP-2026-JSON-003",
+				Severity: "CRITICAL",
+				Title:    "Duplicate Keys in MCP Call Params (Parser Differential Risk)",
+				Detail:   fmt.Sprintf("duplicate params keys detected: %s", strings.Join(dupParams, ", ")),
+			})
 		}
 	}
 
@@ -434,6 +456,9 @@ func parseStrictTopObject(data []byte) (map[string]json.RawMessage, []string, er
 	}
 	if _, err := dec.Token(); err != nil {
 		return nil, nil, err
+	}
+	if extra, err := dec.Token(); err != io.EOF {
+		return nil, nil, fmt.Errorf("unexpected trailing data after JSON object: %v", extra)
 	}
 	return out, dups, nil
 }

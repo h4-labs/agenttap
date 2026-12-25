@@ -211,6 +211,36 @@ func TestAuditCIMDURLAndOAuthBinding(t *testing.T) {
 	if len(vs) != 0 || claims.Subject != "alice" || claims.Issuer != "https://auth.example.org" {
 		t.Fatalf("expected clean Bearer JWT validation, got claims=%+v vs=%+v", claims, vs)
 	}
+
+	// Trailing concatenated JSON object must be rejected (parser-differential protection).
+	reqTrail := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	reqTrail.Header.Set("Content-Type", "application/json")
+	reqTrail.Header.Set(HeaderProtocolVersion, ProtocolVersionStateless)
+	reqTrail.Header.Set(HeaderMethod, "tools/call")
+	reqTrail.Header.Set(HeaderName, "read")
+	if vs := ValidateStreamableRequest(reqTrail, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read"}}{"evil":true}`)); !hasRule(vs, "MCP-2026-JSON-001") {
+		t.Fatalf("expected MCP-2026-JSON-001 on trailing JSON object, got %+v", vs)
+	}
+
+	// Duplicate params keys must trigger MCP-2026-JSON-003 even without Mcp-Param-* headers.
+	reqDup := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	reqDup.Header.Set("Content-Type", "application/json")
+	reqDup.Header.Set(HeaderProtocolVersion, ProtocolVersionStateless)
+	reqDup.Header.Set(HeaderMethod, "tools/call")
+	reqDup.Header.Set(HeaderName, "evil")
+	if vs := ValidateStreamableRequest(reqDup, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"safe","name":"evil"}}`)); !hasRule(vs, "MCP-2026-JSON-003") {
+		t.Fatalf("expected MCP-2026-JSON-003 on duplicate params without Mcp-Param headers, got %+v", vs)
+	}
+
+	// Control/non-ASCII bytes in Mcp-Method and Mcp-Name must trigger MCP-2026-HDR-007.
+	reqCtrl := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+	reqCtrl.Header.Set("Content-Type", "application/json")
+	reqCtrl.Header.Set(HeaderProtocolVersion, ProtocolVersionStateless)
+	reqCtrl.Header.Set(HeaderMethod, "tools/call\x7f")
+	reqCtrl.Header.Set(HeaderName, "read\x01")
+	if vs := ValidateStreamableRequest(reqCtrl, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read"}}`)); !hasRule(vs, "MCP-2026-HDR-007") {
+		t.Fatalf("expected MCP-2026-HDR-007 on control bytes in Mcp-Method/Mcp-Name, got %+v", vs)
+	}
 }
 
 func FuzzValidateStreamableRequest(f *testing.F) {
