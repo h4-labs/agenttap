@@ -139,10 +139,27 @@ func ParseBatchOrMessage(raw []byte, framing Framing) ([]*Message, bool, error) 
 	return []*Message{m}, false, nil
 }
 
+// readBoundedLine reads a header/NDJSON line bounded by maxBytes to prevent unterminated-line OOM.
+func readBoundedLine(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	var line []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if len(line)+len(frag) > maxBytes {
+			return nil, ErrMessageTooLarge
+		}
+		line = append(line, frag...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return line, err
+	}
+}
+
 // ReadFrame reads the next JSON-RPC message from r, supporting both NDJSON and Content-Length framing.
 func ReadFrame(br *bufio.Reader) ([]byte, Framing, error) {
+	const maxHeaderLineBytes = 16 * 1024
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readBoundedLine(br, MaxMessageBytes)
 		if err != nil && len(line) == 0 {
 			return nil, FramingNDJSON, err
 		}
@@ -160,7 +177,7 @@ func ReadFrame(br *bufio.Reader) ([]byte, Framing, error) {
 			}
 			// Drain remaining headers until blank line and reject conflicting duplicate Content-Length headers.
 			for {
-				hline, herr := br.ReadBytes('\n')
+				hline, herr := readBoundedLine(br, maxHeaderLineBytes)
 				if herr != nil && len(hline) == 0 {
 					return nil, FramingContentLength, herr
 				}

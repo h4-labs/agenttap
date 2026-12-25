@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -61,26 +63,53 @@ func LoadPolicy(path string) (*Policy, error) {
 	ext := strings.ToLower(filepath.Ext(path))
 	if ext == ".json" || strings.HasPrefix(trimmed, "{") {
 		var p Policy
-		if err := json.Unmarshal([]byte(trimmed), &p); err != nil {
+		dec := json.NewDecoder(bytes.NewReader([]byte(trimmed)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&p); err != nil {
 			return nil, fmt.Errorf("parse JSON policy %q: %w", path, err)
+		}
+		if err := dec.Decode(&struct{}{}); err != io.EOF {
+			return nil, fmt.Errorf("parse JSON policy %q: unexpected trailing content", path)
 		}
 		return &p, nil
 	}
 	return parseSimpleYAMLPolicy(trimmed)
 }
 
+var yamlListKeys = map[string]bool{
+	"taint_sources":           true,
+	"taint_sinks":             true,
+	"taint_exempt_sinks":      true,
+	"allow_tools":             true,
+	"deny_tools":              true,
+	"roots":                   true,
+	"allowed_hosts":           true,
+	"allowed_origins":         true,
+	"allow_elicitation_hosts": true,
+}
+
+func parseStrictBool(key, v string, lineNo int) (bool, error) {
+	switch strings.ToLower(v) {
+	case "true", "yes", "1":
+		return true, nil
+	case "false", "no", "0":
+		return false, nil
+	default:
+		return false, fmt.Errorf("policy line %d: invalid boolean %q for %q", lineNo, v, key)
+	}
+}
+
 func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 	var p Policy
 	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
 	curKey := ""
-	setBoolPtr := func(v string) *bool {
-		b := strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
-		return &b
-	}
-	appendList := func(key, val string) {
-		val = trimYAMLQuotes(val)
+	appendList := func(key, val string, lineNo int) error {
+		if !yamlListKeys[key] {
+			return fmt.Errorf("policy line %d: key %q does not accept list items", lineNo, key)
+		}
+		val = trimYAMLQuotes(stripInlineYAMLComment(val))
 		if val == "" {
-			return
+			return fmt.Errorf("policy line %d: empty list item for %q", lineNo, key)
 		}
 		switch key {
 		case "taint_sources":
@@ -102,74 +131,134 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 		case "allow_elicitation_hosts":
 			p.AllowElicitationHost = append(p.AllowElicitationHost, val)
 		}
+		return nil
 	}
 
-	for _, raw := range lines {
+	for i, raw := range lines {
+		lineNo := i + 1
 		clean := strings.TrimSpace(raw)
 		if clean == "" || strings.HasPrefix(clean, "#") {
 			continue
 		}
-		if strings.HasPrefix(clean, "-") && curKey != "" {
-			appendList(curKey, strings.TrimSpace(clean[1:]))
+		if strings.HasPrefix(clean, "-") {
+			if curKey == "" {
+				return nil, fmt.Errorf("policy line %d: list item before any key", lineNo)
+			}
+			if err := appendList(curKey, strings.TrimSpace(clean[1:]), lineNo); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		idx := strings.IndexByte(clean, ':')
 		if idx <= 0 {
-			continue
+			return nil, fmt.Errorf("policy line %d: expected key: value, got %q", lineNo, clean)
 		}
 		k := strings.ToLower(strings.TrimSpace(clean[:idx]))
 		v := strings.TrimSpace(clean[idx+1:])
 		v = stripInlineYAMLComment(v)
 		curKey = k
 		if v == "" {
+			if !yamlListKeys[k] {
+				return nil, fmt.Errorf("policy line %d: unknown or empty scalar key %q", lineNo, k)
+			}
 			continue
 		}
 		vClean := trimYAMLQuotes(v)
 		switch k {
 		case "enforce":
-			p.Enforce = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.Enforce = &b
 		case "redact_secrets":
-			p.RedactSecrets = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.RedactSecrets = &b
 		case "strict_schema":
-			p.StrictSchema = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.StrictSchema = &b
 		case "block_cli_flags":
-			p.BlockCLIFlags = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.BlockCLIFlags = &b
 		case "enforce_readonly_sql":
-			p.EnforceReadOnlySQL = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.EnforceReadOnlySQL = &b
 		case "read_only_only":
-			p.ReadOnlyOnly = strings.EqualFold(vClean, "true")
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.ReadOnlyOnly = b
 		case "deny_destructive":
-			p.DenyDestructive = strings.EqualFold(vClean, "true")
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.DenyDestructive = b
 		case "taint_guard":
-			p.TaintGuard = setBoolPtr(vClean)
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.TaintGuard = &b
 		case "allow_sampling_tools":
-			p.AllowSamplingTools = strings.EqualFold(vClean, "true")
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.AllowSamplingTools = b
 		case "require_bearer":
-			p.RequireBearer = strings.EqualFold(vClean, "true")
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.RequireBearer = b
 		case "jwt_hmac_secret":
 			p.JWTHMACSecret = vClean
 		case "jwt_pubkey_pem":
 			p.JWTPublicKeyPEMPath = vClean
 		case "entropy_threshold":
-			if f, err := strconv.ParseFloat(vClean, 64); err == nil {
-				p.EntropyThreshold = f
+			f, err := strconv.ParseFloat(vClean, 64)
+			if err != nil {
+				return nil, fmt.Errorf("policy line %d: invalid float %q for %q", lineNo, vClean, k)
 			}
+			p.EntropyThreshold = f
 		case "max_body_bytes":
-			if n, err := strconv.ParseInt(vClean, 10, 64); err == nil {
-				p.MaxBodyBytes = n
+			n, err := strconv.ParseInt(vClean, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("policy line %d: invalid integer %q for %q", lineNo, vClean, k)
 			}
+			p.MaxBodyBytes = n
 		case "max_batch_size":
-			if n, err := strconv.Atoi(vClean); err == nil {
-				p.MaxBatchSize = n
+			n, err := strconv.Atoi(vClean)
+			if err != nil {
+				return nil, fmt.Errorf("policy line %d: invalid integer %q for %q", lineNo, vClean, k)
 			}
+			p.MaxBatchSize = n
 		case "max_sse_bytes":
-			if n, err := strconv.ParseInt(vClean, 10, 64); err == nil {
-				p.MaxSSEBytes = n
+			n, err := strconv.ParseInt(vClean, 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("policy line %d: invalid integer %q for %q", lineNo, vClean, k)
 			}
+			p.MaxSSEBytes = n
 		case "rate_limit_per_min":
-			if n, err := strconv.Atoi(vClean); err == nil {
-				p.RateLimitPerMin = n
+			n, err := strconv.Atoi(vClean)
+			if err != nil {
+				return nil, fmt.Errorf("policy line %d: invalid integer %q for %q", lineNo, vClean, k)
 			}
+			p.RateLimitPerMin = n
 		case "expected_issuer":
 			p.ExpectedIssuer = vClean
 		case "expected_audience":
@@ -188,6 +277,22 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 			p.Lockfile = vClean
 		case "agent_name":
 			p.AgentName = vClean
+		default:
+			if yamlListKeys[k] {
+				if strings.HasPrefix(v, "[") && strings.HasSuffix(v, "]") {
+					inner := strings.TrimSpace(v[1 : len(v)-1])
+					if inner != "" {
+						for _, part := range strings.Split(inner, ",") {
+							if err := appendList(k, part, lineNo); err != nil {
+								return nil, err
+							}
+						}
+					}
+					continue
+				}
+				return nil, fmt.Errorf("policy line %d: key %q expects a YAML list", lineNo, k)
+			}
+			return nil, fmt.Errorf("policy line %d: unknown policy key %q", lineNo, k)
 		}
 	}
 	return &p, nil

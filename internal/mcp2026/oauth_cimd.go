@@ -132,6 +132,9 @@ var (
 	prefixSiteLocal6 = netip.MustParsePrefix("fec0::/10")
 	prefixNAT64Well  = netip.MustParsePrefix("64:ff9b::/96")
 	prefixNAT64Local = netip.MustParsePrefix("64:ff9b:1::/48")
+	prefixV4Compat6  = netip.MustParsePrefix("::/96")
+	prefix6to4       = netip.MustParsePrefix("2002::/16")
+	prefixTeredo     = netip.MustParsePrefix("2001::/32")
 	prefixDocV4_1    = netip.MustParsePrefix("192.0.2.0/24")
 	prefixDocV4_2    = netip.MustParsePrefix("198.51.100.0/24")
 	prefixDocV4_3    = netip.MustParsePrefix("203.0.113.0/24")
@@ -149,6 +152,8 @@ func isNonPublicOrReserved(ip netip.Addr) bool {
 	}
 	if prefixCGNAT.Contains(ip) || prefixSiteLocal6.Contains(ip) ||
 		prefixNAT64Well.Contains(ip) || prefixNAT64Local.Contains(ip) ||
+		prefixV4Compat6.Contains(ip) || prefix6to4.Contains(ip) ||
+		prefixTeredo.Contains(ip) ||
 		prefixDocV4_1.Contains(ip) || prefixDocV4_2.Contains(ip) ||
 		prefixDocV4_3.Contains(ip) || prefixBenchV4.Contains(ip) {
 		return true
@@ -324,6 +329,14 @@ func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience st
 		}
 		now := time.Now().Unix()
 		const skewSec = 30
+		if sigRequired && body.Exp == nil {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-005",
+				Severity: "CRITICAL",
+				Title:    "Missing Required JWT Expiration (exp) Claim",
+				Detail:   "signature-verified OAuth JWT tokens must include an exp claim",
+			}}
+		}
 		if body.Exp != nil && now > *body.Exp+skewSec {
 			return claims, []Violation{{
 				RuleID:   "MCP-OAUTH-005",

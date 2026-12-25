@@ -23,23 +23,31 @@ type ToolPolicyOptions struct {
 
 var cliTargetKeys = map[string]bool{
 	"path": true, "file": true, "filepath": true, "file_path": true,
+	"filename": true, "files": true, "paths": true,
 	"dir": true, "directory": true, "repo": true, "repository": true,
-	"branch": true, "ref": true, "commit": true, "rev": true, "revision": true,
+	"branch": true, "branch_name": true, "ref": true, "refs": true, "commit": true, "rev": true, "revision": true,
 	"target": true, "source": true, "src": true, "dest": true, "dst": true,
 	"pattern": true, "url": true,
+	"args": true, "argv": true, "flags": true, "options": true, "output": true,
 }
 
 var sqlTargetKeys = map[string]bool{
-	"query": true, "sql": true, "statement": true, "stmt": true, "command": true, "raw_sql": true, "rawsql": true,
+	"query": true, "sql": true, "sql_query": true, "sqlquery": true,
+	"statement": true, "stmt": true, "command": true, "raw_sql": true, "rawsql": true,
+	"script": true, "text": true, "q": true,
 }
 
 var dangerousSQLFunctions = map[string]bool{
 	"LOAD_EXTENSION": true, "PG_READ_FILE": true, "PG_READ_BINARY_FILE": true,
 	"PG_LS_DIR": true, "PG_EXECUTE_SERVER_PROGRAM": true, "PG_STAT_FILE": true,
+	"PG_TERMINATE_BACKEND": true, "PG_RELOAD_CONF": true, "PG_SLEEP": true,
+	"SET_CONFIG": true, "NEXTVAL": true, "SETVAL": true,
 	"DBLINK_EXEC": true, "DBLINK": true, "DBLINK_CONNECT": true,
-	"LO_IMPORT": true, "LO_EXPORT": true, "XP_CMDSHELL": true,
+	"LO_IMPORT": true, "LO_EXPORT": true, "LO_UNLINK": true, "LO_FROM_BYTEA": true,
+	"XP_CMDSHELL": true, "LOAD_FILE": true, "SLEEP": true, "BENCHMARK": true,
 	"READ_CSV": true, "READ_CSV_AUTO": true, "READ_TEXT": true, "READ_PARQUET": true,
-	"COPY_TO": true,
+	"READ_JSON": true, "READ_JSON_AUTO": true, "READ_BLOB": true,
+	"WRITEFILE": true, "READFILE": true, "COPY_TO": true,
 }
 
 // InspectToolArguments runs deterministic pre-dispatch argument and tool-policy checks:
@@ -171,32 +179,43 @@ func extractArgumentsMap(params json.RawMessage) map[string]any {
 
 func inspectCLIFlagArgs(toolName string, args map[string]any) []mcp2026.Violation {
 	var out []mcp2026.Violation
-	for k, v := range args {
-		if !cliTargetKeys[strings.ToLower(k)] {
-			continue
+	checkStr := func(key, s string) {
+		trimmed := strings.TrimSpace(s)
+		if strings.HasPrefix(trimmed, "-") && len(trimmed) > 1 {
+			out = append(out, mcp2026.Violation{
+				RuleID:   "MCP-ARG-FLAG-001",
+				Severity: "CRITICAL",
+				Title:    "CLI Flag Injection Detected in Path/Ref Argument",
+				Detail:   fmt.Sprintf("tool %q argument %q starts with option dash %q", toolName, key, maskArgPreview(trimmed)),
+			})
 		}
-		checkStr := func(s string) {
-			trimmed := strings.TrimSpace(s)
-			if strings.HasPrefix(trimmed, "-") && len(trimmed) > 1 {
-				out = append(out, mcp2026.Violation{
-					RuleID:   "MCP-ARG-FLAG-001",
-					Severity: "CRITICAL",
-					Title:    "CLI Flag Injection Detected in Path/Ref Argument",
-					Detail:   fmt.Sprintf("tool %q argument %q starts with option dash %q", toolName, k, maskArgPreview(trimmed)),
-				})
-			}
-		}
+	}
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
 		switch x := v.(type) {
-		case string:
-			checkStr(x)
+		case map[string]any:
+			for ck, cv := range x {
+				walk(ck, cv)
+			}
 		case []any:
-			for _, item := range x {
-				if s, ok := item.(string); ok {
-					checkStr(s)
+			if cliTargetKeys[strings.ToLower(key)] {
+				for _, item := range x {
+					walk(key, item)
 				}
+			} else {
+				for _, item := range x {
+					if m, ok := item.(map[string]any); ok {
+						walk("", m)
+					}
+				}
+			}
+		case string:
+			if cliTargetKeys[strings.ToLower(key)] {
+				checkStr(key, x)
 			}
 		}
 	}
+	walk("", args)
 	return out
 }
 
@@ -275,7 +294,7 @@ func checkJSONTypeAndEnum(val any, prop map[string]any) string {
 	if enumRaw, ok := prop["enum"].([]any); ok && len(enumRaw) > 0 {
 		matched := false
 		for _, cand := range enumRaw {
-			if fmt.Sprintf("%v", cand) == fmt.Sprintf("%v", val) {
+			if jsonValuesEqual(cand, val) {
 				matched = true
 				break
 			}
@@ -285,6 +304,43 @@ func checkJSONTypeAndEnum(val any, prop map[string]any) string {
 		}
 	}
 	return ""
+}
+
+func jsonValuesEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	switch x := a.(type) {
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case json.Number:
+		switch y := b.(type) {
+		case json.Number:
+			xf, xerr := x.Float64()
+			yf, yerr := y.Float64()
+			return x.String() == y.String() || (xerr == nil && yerr == nil && xf == yf)
+		case float64:
+			xf, xerr := x.Float64()
+			return xerr == nil && xf == y
+		}
+		return false
+	case float64:
+		switch y := b.(type) {
+		case float64:
+			return x == y
+		case json.Number:
+			yf, yerr := y.Float64()
+			return yerr == nil && x == yf
+		}
+		return false
+	}
+	aj, aerr := json.Marshal(a)
+	bj, berr := json.Marshal(b)
+	return aerr == nil && berr == nil && bytes.Equal(aj, bj)
 }
 
 func matchesJSONType(val any, want string) bool {

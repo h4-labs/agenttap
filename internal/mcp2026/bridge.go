@@ -129,7 +129,7 @@ func TranslateRequest(raw []byte, reqProtoHeader, targetMode string) BridgeReque
 			}
 			initParams := map[string]any{
 				"protocolVersion": BridgeLegacy2025,
-				"clientInfo":      map[string]any{"name": "agenttap-bridge", "version": "0.5.0"},
+				"clientInfo":      map[string]any{"name": "agenttap-bridge", "version": "0.8.0"},
 				"capabilities":    map[string]any{},
 			}
 			if params.Meta != nil {

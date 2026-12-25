@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -250,7 +249,7 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 					"", msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
 				)...)
 			}
-			if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
+			if msg.IsResponse() && hasToolsField(msg.Result) {
 				pinV, _ := sp.Pin.InspectToolsList(msg.Result)
 				violations = append(violations, pinV...)
 			}

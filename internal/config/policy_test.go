@@ -108,3 +108,46 @@ allow_elicitation_hosts:
 		t.Fatal("expected error on missing policy file")
 	}
 }
+
+func TestLoadPolicy_StrictValidation(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		ext  string
+		body string
+	}{
+		{"unknown_yaml_key", ".yaml", "deny_tool:\n  - rm_rf\n"},
+		{"unknown_json_key", ".json", `{"deny_tool":["rm_rf"]}`},
+		{"trailing_json", ".json", `{"enforce":true} {"extra":1}`},
+		{"invalid_bool", ".yaml", "enforce: maybe\n"},
+		{"invalid_int", ".yaml", "rate_limit_per_min: abc\n"},
+		{"invalid_float", ".yaml", "entropy_threshold: nope\n"},
+		{"list_under_scalar", ".yaml", "enforce: true\n  - rogue\n"},
+		{"scalar_for_list_key", ".yaml", "deny_tools: rm_rf\n"},
+		{"list_before_key", ".yaml", "  - orphan\n"},
+		{"malformed_line", ".yaml", "just_a_token\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fp := filepath.Join(dir, tc.name+tc.ext)
+			if err := os.WriteFile(fp, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := LoadPolicy(fp); err == nil {
+				t.Fatalf("expected strict parse error for %s (%q)", tc.name, tc.body)
+			}
+		})
+	}
+
+	inline := filepath.Join(dir, "inline.yaml")
+	if err := os.WriteFile(inline, []byte("allow_tools: [read_file, \"list_dir\"]\ndeny_tools: []\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p, err := LoadPolicy(inline)
+	if err != nil {
+		t.Fatalf("inline list policy failed: %v", err)
+	}
+	if len(p.AllowTools) != 2 || p.AllowTools[0] != "read_file" || p.AllowTools[1] != "list_dir" || len(p.DenyTools) != 0 {
+		t.Fatalf("unexpected inline list result: %+v", p)
+	}
+}

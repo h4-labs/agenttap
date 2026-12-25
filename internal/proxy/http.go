@@ -3,6 +3,7 @@ package proxy
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -60,33 +61,50 @@ func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
 func (hp *HTTPProxy) Handler() http.Handler {
 	rp := httputil.NewSingleHostReverseProxy(hp.Target)
 	rp.FlushInterval = -1
+	baseDirector := rp.Director
+	rp.Director = func(req *http.Request) {
+		baseDirector(req)
+		req.Header.Set("Accept-Encoding", "identity")
+	}
 
 	rp.ModifyResponse = func(resp *http.Response) error {
 		meta, _ := resp.Request.Context().Value(reqMetaContextKey{}).(reqBridgeMeta)
 
-		// Block cross-origin 307/308 redirects that can replay Authorization headers or POST bodies.
-		if resp.StatusCode == http.StatusTemporaryRedirect || resp.StatusCode == http.StatusPermanentRedirect {
+		// Block cross-origin redirects and https->http downgrades that can leak Authorization headers or bypass inspection.
+		switch resp.StatusCode {
+		case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+			http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
 			if loc := resp.Header.Get("Location"); loc != "" {
-				if lu, err := url.Parse(loc); err == nil && lu.Host != "" && !strings.EqualFold(lu.Host, hp.Target.Host) {
-					v := mcp2026.Violation{
-						RuleID:   "MCP-HTTP-REDIRECT-001",
-						Severity: "CRITICAL",
-						Title:    "Cross-Origin 307/308 Redirect Blocked",
-						Detail:   fmt.Sprintf("blocked %d redirect to external host %q", resp.StatusCode, lu.Host),
+				if lu, err := url.Parse(loc); err == nil {
+					crossOrigin := lu.Host != "" && !strings.EqualFold(lu.Host, hp.Target.Host)
+					downgrade := strings.EqualFold(hp.Target.Scheme, "https") && strings.EqualFold(lu.Scheme, "http")
+					if crossOrigin || downgrade {
+						reason := fmt.Sprintf("blocked %d redirect to external host %q", resp.StatusCode, lu.Host)
+						errMsg := "agenttap: cross-origin redirect blocked"
+						if !crossOrigin && downgrade {
+							reason = fmt.Sprintf("blocked %d https->http downgrade redirect to %q", resp.StatusCode, lu.Host)
+							errMsg = "agenttap: https->http downgrade redirect blocked"
+						}
+						v := mcp2026.Violation{
+							RuleID:   "MCP-HTTP-REDIRECT-001",
+							Severity: "CRITICAL",
+							Title:    "Unsafe HTTP Redirect Blocked",
+							Detail:   reason,
+						}
+						hp.emit(telemetry.OCSFMCPContext{
+							EventType:   "mcp.http_response",
+							Transport:   "streamable_http",
+							Direction:   "server->client",
+							Method:      resp.Request.Method + " " + resp.Request.URL.Path,
+							SessionID:   meta.sessionID,
+							TraceParent: meta.traceParent,
+							Issuer:      meta.issuer,
+							Subject:     meta.subject,
+							AgentName:   hp.Cfg.AgentName,
+							Blocked:     true,
+						}, []mcp2026.Violation{v})
+						return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, errMsg)
 					}
-					hp.emit(telemetry.OCSFMCPContext{
-						EventType:   "mcp.http_response",
-						Transport:   "streamable_http",
-						Direction:   "server->client",
-						Method:      resp.Request.Method + " " + resp.Request.URL.Path,
-						SessionID:   meta.sessionID,
-						TraceParent: meta.traceParent,
-						Issuer:      meta.issuer,
-						Subject:     meta.subject,
-						AgentName:   hp.Cfg.AgentName,
-						Blocked:     true,
-					}, []mcp2026.Violation{v})
-					return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: cross-origin redirect blocked")
 				}
 			}
 		}
@@ -103,8 +121,27 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		}
 
 		maxBytes := hp.Cfg.effectiveMaxBodyBytes()
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-		_ = resp.Body.Close()
+		ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+		var body []byte
+		var err error
+		if ce != "" && ce != "identity" {
+			if ce != "gzip" {
+				_ = resp.Body.Close()
+				return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: unsupported upstream Content-Encoding")
+			}
+			gzr, gerr := gzip.NewReader(io.LimitReader(resp.Body, maxBytes+1))
+			if gerr != nil {
+				_ = resp.Body.Close()
+				return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: malformed gzip upstream response")
+			}
+			body, err = io.ReadAll(io.LimitReader(gzr, maxBytes+1))
+			_ = gzr.Close()
+			_ = resp.Body.Close()
+			resp.Header.Del("Content-Encoding")
+		} else {
+			body, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+			_ = resp.Body.Close()
+		}
 		if err != nil {
 			return err
 		}
@@ -254,7 +291,8 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		// applying optional bridge header injection so header spoofing/duplicate keys cannot be masked.
 		clientHasStateless := r.Header.Get(mcp2026.HeaderProtocolVersion) >= mcp2026.ProtocolVersionStateless ||
 			r.Header.Get(mcp2026.HeaderMethod) != "" ||
-			r.Header.Get(mcp2026.HeaderName) != ""
+			r.Header.Get(mcp2026.HeaderName) != "" ||
+			hasAnyParamHeader(r.Header)
 		if clientHasStateless {
 			violations = append(violations, mcp2026.ValidateStreamableRequest(r, body)...)
 		}
@@ -434,7 +472,7 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 					protoVer, msg.Method, msg.Params, hp.Cfg.Sampling, hp.Cfg.Elicitation,
 				)...)
 			}
-			if msg.IsResponse() && len(msg.Result) > 0 && bytes.Contains(msg.Result, []byte(`"tools"`)) {
+			if msg.IsResponse() && hasToolsField(msg.Result) {
 				pinV, _ := hp.Pin.InspectToolsList(msg.Result)
 				violations = append(violations, pinV...)
 			}
@@ -623,10 +661,14 @@ func (sr *sseInspectReader) Read(p []byte) (int, error) {
 	maxFrame := sr.hp.Cfg.effectiveMaxFrameBytes()
 
 	for {
-		line, err := sr.br.ReadBytes('\n')
+		line, tooLong, err := readLineLimited(sr.br, maxFrame+1)
 		sr.totalBytes += int64(len(line))
-		if sr.totalBytes > maxStream {
-			sr.emitSSEBudgetViolation(fmt.Sprintf("SSE stream exceeded %d bytes (GHSA-9w48-x22j-rrm7 guard)", maxStream))
+		if tooLong || sr.totalBytes > maxStream {
+			msg := fmt.Sprintf("SSE stream exceeded %d bytes (GHSA-9w48-x22j-rrm7 guard)", maxStream)
+			if tooLong {
+				msg = fmt.Sprintf("SSE line exceeded frame budget of %d bytes", maxFrame)
+			}
+			sr.emitSSEBudgetViolation(msg)
 			sr.terminated = true
 			if sr.hp.Cfg.Enforce {
 				errObj, _ := json.Marshal(map[string]any{
@@ -719,7 +761,35 @@ func (sr *sseInspectReader) flushBufferedEvent() {
 				sr.pending.WriteByte('\n')
 			}
 		} else {
-			for _, dl := range sr.dataLines {
+			out, dlpV := guard.ScanAndRedactSecrets(assembled, sr.hp.Cfg.RedactSecrets, sr.hp.Cfg.EntropyThreshold)
+			if len(dlpV) > 0 {
+				sr.hp.emit(telemetry.OCSFMCPContext{
+					EventType:   "mcp.sse_text",
+					Transport:   "sse",
+					Direction:   "server->client",
+					SessionID:   sr.meta.sessionID,
+					TraceParent: sr.meta.traceParent,
+					Issuer:      sr.meta.issuer,
+					Subject:     sr.meta.subject,
+					AgentName:   sr.hp.Cfg.AgentName,
+					Redacted:    sr.hp.Cfg.RedactSecrets,
+					Blocked:     sr.hp.Cfg.Enforce,
+				}, dlpV)
+				if sr.hp.Cfg.Enforce {
+					errObj, _ := json.Marshal(map[string]any{
+						"jsonrpc": "2.0",
+						"error":   map[string]any{"code": -32003, "message": "agenttap: server SSE text blocked by DLP policy"},
+					})
+					sr.pending.WriteString("data: ")
+					sr.pending.Write(errObj)
+					sr.pending.WriteString("\n\n")
+					sr.dataLines = nil
+					sr.otherLines = nil
+					sr.frameBytes = 0
+					return
+				}
+			}
+			for _, dl := range bytes.Split(out, []byte("\n")) {
 				sr.pending.WriteString("data: ")
 				sr.pending.Write(dl)
 				sr.pending.WriteByte('\n')
@@ -751,3 +821,37 @@ func (sr *sseInspectReader) emitSSEBudgetViolation(detail string) {
 }
 
 func (sr *sseInspectReader) Close() error { return sr.src.Close() }
+
+func hasToolsField(raw json.RawMessage) bool {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return false
+	}
+	var probe struct {
+		Tools json.RawMessage `json:"tools"`
+	}
+	return json.Unmarshal(raw, &probe) == nil && len(probe.Tools) > 0
+}
+
+func hasAnyParamHeader(h http.Header) bool {
+	for k := range h {
+		if strings.HasPrefix(strings.ToLower(k), "mcp-param-") {
+			return true
+		}
+	}
+	return false
+}
+
+// readLineLimited reads up to maxBytes until '\n' (inclusive) without unbounded allocation.
+func readLineLimited(br *bufio.Reader, maxBytes int) (line []byte, tooLong bool, err error) {
+	for {
+		frag, rerr := br.ReadSlice('\n')
+		if len(line)+len(frag) > maxBytes {
+			return nil, true, nil
+		}
+		line = append(line, frag...)
+		if rerr == bufio.ErrBufferFull {
+			continue
+		}
+		return line, false, rerr
+	}
+}

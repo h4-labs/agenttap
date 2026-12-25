@@ -454,11 +454,21 @@ func (e *SigmaEngine) ObserveEvent(ev OCSFEvent) []SigmaMatch {
 		}
 		kept = append(kept, corrSample{ts: tsMs, val: val})
 		if len(e.window) >= 4096 {
-			for k := range e.window {
-				delete(e.window, k)
-				if len(e.window) < 3584 {
-					break
+			// Evict oldest window bucket deterministically by latest sample timestamp.
+			oldestKey := ""
+			var oldestTS int64 = 1<<62 - 1
+			for k, s := range e.window {
+				var last int64
+				if len(s) > 0 {
+					last = s[len(s)-1].ts
 				}
+				if oldestKey == "" || last < oldestTS {
+					oldestKey = k
+					oldestTS = last
+				}
+			}
+			if oldestKey != "" {
+				delete(e.window, oldestKey)
 			}
 		}
 		e.window[winKey] = kept

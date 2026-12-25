@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/h4-labs/agenttap/internal/mcp2026"
@@ -15,7 +16,8 @@ import (
 
 var (
 	// Cross-agent configuration, persistence hook, and host credential paths denied by default.
-	reSensitivePath = regexp.MustCompile(`(?i)((^|[\s"'=/\\])(\.ssh[/\\](id_(rsa|ed25519|ecdsa|dsa)|authorized_keys|config)|\.aws[/\\]credentials|\.kube[/\\]config|\.docker[/\\]config\.json|\.config[/\\]gh[/\\]hosts\.yml|\.config[/\\]gcloud[/\\]|\.azure[/\\]|Library[/\\]Keychains|\.git-credentials|\.npmrc|\.pypirc|\.netrc|\.env(\.[a-z0-9_-]+)?|\.vscode[/\\](settings|mcp)\.json|\.mcp\.json|\.claude\.json|\.claude[/\\](settings[^/\\]*\.json|hooks[/\\]|\.credentials\.json)|\.cursor[/\\](mcp\.json|hooks\.json|hooks[/\\])|ProgramData[/\\]Cursor[/\\]hooks\.json|\.clinerules|\.codex[/\\]auth\.json|\.codeium[/\\]windsurf[/\\]mcp_config\.json|claude_desktop_config\.json|\.git[/\\](config|hooks[/\\]))|/etc/(shadow|passwd|sudoers)|/proc/self/environ|C:[/\\]Windows[/\\](?:System32[/\\]config[/\\](?:SAM|SYSTEM|SECURITY)|NTDS[/\\]ntds\.dit))`)
+	reSensitivePath = regexp.MustCompile(`(?i)((^|[\s"'=/\\])(\.ssh[/\\](id_(rsa|ed25519|ecdsa|dsa)|authorized_keys|config)|\.aws[/\\]credentials|\.kube[/\\]config|\.docker[/\\]config\.json|\.config[/\\]gh[/\\]hosts\.yml|\.config[/\\]gcloud[/\\]|\.config[/\\]goose[/\\]secrets\.yaml|\.azure[/\\]|\.gnupg[/\\]|Library[/\\]Keychains|\.git-credentials|\.npmrc|\.pypirc|\.netrc|\.env(\.[a-z0-9_-]+)?|\.vscode[/\\](settings|mcp)\.json|\.mcp\.json|\.claude\.json|\.claude[/\\](settings[^/\\]*\.json|hooks[/\\]|\.credentials\.json)|\.cursor[/\\](mcp\.json|hooks\.json|hooks[/\\])|ProgramData[/\\]Cursor[/\\]hooks\.json|\.clinerules|\.codex[/\\](auth\.json|config\.toml)|\.openclaw[/\\]|\.kiro[/\\]|\.trae[/\\]|\.codeium[/\\]windsurf[/\\]mcp_config\.json|claude_desktop_config\.json|\.git[/\\](config|hooks[/\\]))|/etc/(shadow|passwd|sudoers)|/proc/self/environ|/var/run/secrets/kubernetes\.io/serviceaccount/token|C:[/\\]Windows[/\\](?:System32[/\\]config[/\\](?:SAM|SYSTEM|SECURITY)|NTDS[/\\]ntds\.dit))`)
+	reEmbeddedURL   = regexp.MustCompile(`(?i)\b(?:https?|gopher|dict|ftp)://[^\s"'` + "`" + `<>|;)]+`)
 	reShellPipe     = regexp.MustCompile(`(?i)(\b(curl|wget)\b[^|;\n]{1,200}\|\s*(ba|z|da)?sh\b|/dev/tcp/[0-9a-zA-Z.:-]+/\d+|\b(nc|ncat|netcat)\s+-[a-zA-Z]*e\b|\bpython3?\s+-c\s+["'][^"']*socket|\bmkfifo\s+/tmp/)`)
 )
 
@@ -106,15 +108,30 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 			}
 		}
 
-		if rp.DenyIMDS && looksLikeURL(raw) {
-			for _, v := range mcp2026.AuditCIMDURL(raw) {
-				if v.RuleID == "MCP-CIMD-005" || v.RuleID == "MCP-CIMD-006" {
-					addOnce(mcp2026.Violation{
-						RuleID:   "MCP-SSRF-001",
-						Severity: "CRITICAL",
-						Title:    "Non-Public or Cloud Metadata SSRF Target in Tool Arguments",
-						Detail:   fmt.Sprintf("tool %q: %s", toolName, v.Detail),
-					})
+		if rp.DenyIMDS {
+			var urls []string
+			if looksLikeURL(raw) {
+				urls = []string{strings.TrimSpace(raw)}
+			} else {
+				urls = reEmbeddedURL.FindAllString(raw, -1)
+			}
+			for _, ucand := range urls {
+				lu := strings.ToLower(ucand)
+				if !strings.HasPrefix(lu, "http://") && !strings.HasPrefix(lu, "https://") {
+					// Normalize non-HTTP schemes (gopher://, dict://, ftp://) to http:// solely for IP/host SSRF audit.
+					if _, rest, ok := strings.Cut(ucand, "://"); ok {
+						ucand = "http://" + rest
+					}
+				}
+				for _, v := range mcp2026.AuditCIMDURL(ucand) {
+					if v.RuleID == "MCP-CIMD-005" || v.RuleID == "MCP-CIMD-006" {
+						addOnce(mcp2026.Violation{
+							RuleID:   "MCP-SSRF-001",
+							Severity: "CRITICAL",
+							Title:    "Non-Public or Cloud Metadata SSRF Target in Tool Arguments",
+							Detail:   fmt.Sprintf("tool %q: %s", toolName, v.Detail),
+						})
+					}
 				}
 			}
 		}
@@ -159,7 +176,14 @@ func CanonicalizePathString(s string) string {
 	if strings.HasPrefix(strings.ToLower(slashed), "file://") {
 		if u, err := url.Parse(slashed); err == nil && u.Path != "" {
 			slashed = u.Path
+			// Strip leading slash before Windows drive letters (file:///C:/Windows -> C:/Windows).
+			if len(slashed) >= 3 && slashed[0] == '/' && ((slashed[1] >= 'A' && slashed[1] <= 'Z') || (slashed[1] >= 'a' && slashed[1] <= 'z')) && slashed[2] == ':' {
+				slashed = slashed[1:]
+			}
 		}
+	}
+	if strings.HasPrefix(slashed, "//") && !strings.HasPrefix(slashed, "///") {
+		return "//" + strings.TrimLeft(path.Clean(slashed), "/")
 	}
 	if strings.Contains(slashed, "/") {
 		return path.Clean(slashed)
@@ -237,7 +261,12 @@ func (rp RootsPolicy) escapesAllowedRoots(candidate string) (bool, string) {
 	inAnyRoot := func(absCand string) bool {
 		cleanCand := filepath.Clean(absCand)
 		for _, absRoot := range resolvedRoots {
-			rel, err := filepath.Rel(absRoot, cleanCand)
+			rCmp, cCmp := absRoot, cleanCand
+			if runtime.GOOS == "windows" {
+				rCmp = strings.ToLower(rCmp)
+				cCmp = strings.ToLower(cCmp)
+			}
+			rel, err := filepath.Rel(rCmp, cCmp)
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				return true
 			}

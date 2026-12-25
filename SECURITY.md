@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Security fixes are applied to the latest `main` branch and active `v2.x` releases.
+Security fixes are applied to `main` and the latest tagged minor release (`v0.x`).
 
 ## Reporting a Vulnerability
 
