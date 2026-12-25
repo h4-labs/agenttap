@@ -270,13 +270,19 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 				subSection = k
 				switch k {
 				case "type":
-					rule.Correlation.Type = strings.ToLower(unquote(v))
+					ct := strings.ToLower(unquote(v))
+					if ct != "event_count" && ct != "value_count" {
+						return rule, fmt.Errorf("invalid sigma correlation type %q (expected event_count or value_count)", ct)
+					}
+					rule.Correlation.Type = ct
 				case "field":
 					rule.Correlation.Field = unquote(v)
 				case "timespan":
-					if d, derr := parseSigmaDuration(unquote(v)); derr == nil {
-						rule.Correlation.Timespan = d
+					d, derr := parseSigmaDuration(unquote(v))
+					if derr != nil || d <= 0 {
+						return rule, fmt.Errorf("invalid sigma correlation timespan %q", unquote(v))
 					}
+					rule.Correlation.Timespan = d
 				case "rules":
 					if vals := parseInlineList(v); len(vals) > 0 {
 						rule.Correlation.Rules = append(rule.Correlation.Rules, vals...)
@@ -301,12 +307,17 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 				}
 				if subSection == "condition" {
 					if k, v, ok := splitKV(trimmed); ok && (k == "gte" || k == "gt") {
-						if n, nerr := strconv.Atoi(unquote(v)); nerr == nil {
-							if k == "gt" {
-								n++
-							}
-							rule.Correlation.GTE = n
+						n, nerr := strconv.Atoi(unquote(v))
+						if nerr != nil || n < 0 {
+							return rule, fmt.Errorf("invalid sigma correlation %s value %q", k, unquote(v))
 						}
+						if k == "gt" {
+							n++
+						}
+						if n < 1 {
+							return rule, fmt.Errorf("sigma correlation threshold must be >= 1, got %d", n)
+						}
+						rule.Correlation.GTE = n
 					}
 				}
 			}
@@ -364,6 +375,12 @@ func ParseSigmaYAML(src string) (SigmaRule, error) {
 	}
 	if rule.Correlation == nil && rule.Condition == "" {
 		return rule, fmt.Errorf("invalid sigma rule: missing detection.condition")
+	}
+	if rule.Correlation != nil && rule.Correlation.Type == "" {
+		return rule, fmt.Errorf("invalid sigma correlation rule: missing correlation.type")
+	}
+	if rule.Correlation != nil && rule.Correlation.Type == "value_count" && strings.TrimSpace(rule.Correlation.Field) == "" {
+		return rule, fmt.Errorf("invalid sigma value_count rule: missing correlation.field")
 	}
 	return rule, nil
 }
@@ -453,7 +470,11 @@ func (e *SigmaEngine) ObserveEvent(ev OCSFEvent) []SigmaMatch {
 			val = fields[r.Correlation.Field]
 		}
 		kept = append(kept, corrSample{ts: tsMs, val: val})
-		if len(e.window) >= 4096 {
+		const maxWindowSamplesPerKey = 4096
+		if len(kept) > maxWindowSamplesPerKey {
+			kept = append([]corrSample(nil), kept[len(kept)-maxWindowSamplesPerKey:]...)
+		}
+		if _, exists := e.window[winKey]; !exists && len(e.window) >= 4096 {
 			// Evict oldest window bucket deterministically by latest sample timestamp.
 			oldestKey := ""
 			var oldestTS int64 = 1<<62 - 1
@@ -462,7 +483,7 @@ func (e *SigmaEngine) ObserveEvent(ev OCSFEvent) []SigmaMatch {
 				if len(s) > 0 {
 					last = s[len(s)-1].ts
 				}
-				if oldestKey == "" || last < oldestTS {
+				if oldestKey == "" || last < oldestTS || (last == oldestTS && k < oldestKey) {
 					oldestKey = k
 					oldestTS = last
 				}

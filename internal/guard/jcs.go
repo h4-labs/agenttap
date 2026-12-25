@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -13,17 +14,19 @@ import (
 	"unicode/utf16"
 )
 
+const maxJCSDepth = 64
+
 // CanonicalizeJSON formats raw JSON according to RFC 8785 (JSON Canonicalization Scheme):
 // UTF-16 code-unit lexicographic key ordering, ES6 number serialization, and minimal string escaping.
+// Rejects duplicate object keys, excessive nesting, and trailing tokens/bytes.
 func CanonicalizeJSON(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	v, err := decodeStrictJCS(dec, 0)
+	if err != nil {
 		return nil, err
 	}
-	var trail any
-	if dec.Decode(&trail) == nil {
+	if _, err := dec.Token(); err != io.EOF {
 		return nil, fmt.Errorf("jcs: unexpected trailing JSON data")
 	}
 	var buf bytes.Buffer
@@ -31,6 +34,69 @@ func CanonicalizeJSON(raw []byte) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func decodeStrictJCS(dec *json.Decoder, depth int) (any, error) {
+	if depth > maxJCSDepth {
+		return nil, fmt.Errorf("jcs: nesting depth exceeds %d", maxJCSDepth)
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return tok, nil
+	}
+	switch d {
+	case '{':
+		obj := make(map[string]any)
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := kt.(string)
+			if !ok {
+				return nil, fmt.Errorf("jcs: expected string object key, got %T", kt)
+			}
+			if _, dup := obj[key]; dup {
+				return nil, fmt.Errorf("jcs: duplicate object key %q", key)
+			}
+			val, err := decodeStrictJCS(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			obj[key] = val
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if end != json.Delim('}') {
+			return nil, fmt.Errorf("jcs: expected '}', got %v", end)
+		}
+		return obj, nil
+	case '[':
+		arr := make([]any, 0)
+		for dec.More() {
+			val, err := decodeStrictJCS(dec, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		end, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if end != json.Delim(']') {
+			return nil, fmt.Errorf("jcs: expected ']', got %v", end)
+		}
+		return arr, nil
+	default:
+		return nil, fmt.Errorf("jcs: unexpected delimiter %q", d)
+	}
 }
 
 // SchemaJCSFingerprint returns the lowercase SHA-256 hex digest of the RFC 8785 canonicalized JSON.

@@ -10,13 +10,14 @@ import (
 	"github.com/h4-labs/agenttap/internal/mcp2026"
 )
 
-// ToolDef represents an MCP tools/list item including title and behavioral annotations.
+// ToolDef represents an MCP tools/list item including title, schemas, and behavioral annotations.
 type ToolDef struct {
-	Name        string          `json:"name"`
-	Title       string          `json:"title,omitempty"`
-	Description string          `json:"description"`
-	InputSchema json.RawMessage `json:"inputSchema"`
-	Annotations json.RawMessage `json:"annotations,omitempty"`
+	Name         string          `json:"name"`
+	Title        string          `json:"title,omitempty"`
+	Description  string          `json:"description"`
+	InputSchema  json.RawMessage `json:"inputSchema"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Annotations  json.RawMessage `json:"annotations,omitempty"`
 }
 
 // ToolAnnotations captures MCP behavioral hints declared by a server for a tool.
@@ -75,6 +76,10 @@ func CanonicalHash(t ToolDef) string {
 	writeNormalizedJSON(h, t.InputSchema)
 	h.Write([]byte{0})
 	writeNormalizedJSON(h, t.Annotations)
+	if len(t.OutputSchema) > 0 {
+		h.Write([]byte{0})
+		writeNormalizedJSON(h, t.OutputSchema)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -109,7 +114,7 @@ func (sp *SchemaPin) SeedMetadata(defs map[string]ToolDef) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for name, t := range defs {
-		if name == "" {
+		if name == "" || t.Name != name {
 			continue
 		}
 		digest := CanonicalHash(t)

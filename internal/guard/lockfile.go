@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -60,8 +61,11 @@ func LoadLockfile(path string) (*SchemaLockfile, error) {
 	if lf.Tools == nil {
 		lf.Tools = make(map[string]string)
 	}
-	// Reject any v2 metadata entry whose canonical digest disagrees with its pinned hash.
+	// Reject any v2 metadata entry whose key disagrees with Name or whose digest mismatches its pin.
 	for name, td := range lf.Metadata {
+		if td.Name != name {
+			return nil, fmt.Errorf("lockfile metadata key %q does not match tool name %q", name, td.Name)
+		}
 		if pin, ok := lf.Tools[name]; !ok || CanonicalHash(td) != pin {
 			return nil, fmt.Errorf("lockfile metadata digest mismatch for tool %q", name)
 		}
@@ -69,14 +73,43 @@ func LoadLockfile(path string) (*SchemaLockfile, error) {
 	return &lf, nil
 }
 
-// SaveLockfile writes the lockfile as formatted JSON.
+// SaveLockfile writes the lockfile atomically as formatted JSON.
 func SaveLockfile(path string, lf *SchemaLockfile) error {
 	b, err := json.MarshalIndent(lf, "", "  ")
 	if err != nil {
 		return err
 	}
 	b = append(b, '\n')
-	return os.WriteFile(path, b, 0644)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".agenttap-lock-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // VerifyTools compares live tool definitions against a trusted lockfile pin map.
