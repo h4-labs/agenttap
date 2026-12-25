@@ -201,7 +201,28 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			return
 		}
 
-		if origin := r.Header.Get("Origin"); !validateOrigin(origin, hp.Cfg.AllowedOrigins) {
+		if origins := r.Header.Values("Origin"); len(origins) > 1 {
+			v := mcp2026.Violation{
+				RuleID:   "MCP-ORIGIN-001",
+				Severity: "CRITICAL",
+				Title:    "Multiple Origin Headers Rejected (Anti-DNS-Rebinding)",
+				Detail:   fmt.Sprintf("rejected %d Origin headers", len(origins)),
+			}
+			hp.emit(telemetry.OCSFMCPContext{
+				EventType: "mcp.http_request",
+				Transport: "streamable_http",
+				Direction: "client->server",
+				Method:    r.Method + " " + r.URL.Path,
+				SessionID: sessionID,
+				AgentName: hp.Cfg.AgentName,
+				Blocked:   true,
+			}, []mcp2026.Violation{v})
+			http.Error(w, "agenttap: multiple Origin headers rejected", http.StatusForbidden)
+			return
+		}
+
+		origin := r.Header.Get("Origin")
+		if !validateOrigin(origin, hp.Cfg.AllowedOrigins) {
 			v := mcp2026.Violation{
 				RuleID:   "MCP-ORIGIN-001",
 				Severity: "CRITICAL",
@@ -219,6 +240,28 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			}, []mcp2026.Violation{v})
 			http.Error(w, "agenttap: untrusted Origin header rejected", http.StatusForbidden)
 			return
+		}
+
+		if origin == "" {
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "none" && sfs != "same-origin" {
+				v := mcp2026.Violation{
+					RuleID:   "MCP-ORIGIN-001",
+					Severity: "CRITICAL",
+					Title:    "Cross-Site Browser Request Rejected (Sec-Fetch-Site)",
+					Detail:   fmt.Sprintf("rejected Sec-Fetch-Site %q without allowed Origin", sfs),
+				}
+				hp.emit(telemetry.OCSFMCPContext{
+					EventType: "mcp.http_request",
+					Transport: "streamable_http",
+					Direction: "client->server",
+					Method:    r.Method + " " + r.URL.Path,
+					SessionID: sessionID,
+					AgentName: hp.Cfg.AgentName,
+					Blocked:   true,
+				}, []mcp2026.Violation{v})
+				http.Error(w, "agenttap: cross-site browser request rejected", http.StatusForbidden)
+				return
+			}
 		}
 
 		// OAuth 2.1 Bearer + optional HS256/RS256/ES256 signature + RFC 9207 Issuer + RFC 8707 Audience verification.

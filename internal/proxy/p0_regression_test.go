@@ -129,3 +129,46 @@ func TestStdioProxy_BatchBlockReturnsAllIDsAndCapsTranslatedIDs(t *testing.T) {
 		t.Fatalf("expected valid JSON string ID req-3, got %s (err=%v)", string(ids[2]), err)
 	}
 }
+
+func TestHTTPProxy_RejectsMultiOriginAndCrossSiteSecFetch(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer backend.Close()
+	hp, err := NewHTTPProxy(backend.URL, DefaultConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := hp.Handler()
+
+	// Multiple Origin headers must be rejected.
+	r1 := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	r1.Host = "127.0.0.1:8787"
+	r1.Header.Add("Origin", "http://127.0.0.1:8787")
+	r1.Header.Add("Origin", "https://evil.example")
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, r1)
+	if rec1.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for multiple Origin headers, got %d", rec1.Code)
+	}
+
+	// Cross-site browser GET without Origin must be rejected via Sec-Fetch-Site.
+	r2 := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	r2.Host = "127.0.0.1:8787"
+	r2.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, r2)
+	if rec2.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for Sec-Fetch-Site: cross-site, got %d", rec2.Code)
+	}
+
+	// Sec-Fetch-Site: none (direct/Electron navigation) passes.
+	r3 := httptest.NewRequest(http.MethodGet, "/sse", nil)
+	r3.Host = "127.0.0.1:8787"
+	r3.Header.Set("Sec-Fetch-Site", "none")
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, r3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 for Sec-Fetch-Site: none, got %d", rec3.Code)
+	}
+}
