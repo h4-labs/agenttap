@@ -13,7 +13,7 @@ import (
 )
 
 // ProductVersion is injected from cmd/agenttap/main.go at startup.
-var ProductVersion = "0.7.5"
+var ProductVersion = "0.8.0"
 
 // OCSFAIAgent models the ocsf/ocsf-schema#1641 ai_agent object.
 type OCSFAIAgent struct {

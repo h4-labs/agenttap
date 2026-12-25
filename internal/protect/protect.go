@@ -5,8 +5,42 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
+
+func writeFileAtomic(dst string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(dst)
+	tmp, err := os.CreateTemp(dir, ".agenttap-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
 
 // ProtectOptions configures reversible wrapping of MCP JSON configuration files and srt profile generation.
 type ProtectOptions struct {
@@ -52,11 +86,16 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 		return nil, fmt.Errorf("no mcpServers or servers object found in %q", opts.ConfigPath)
 	}
 
+	for _, r := range opts.Roots {
+		if strings.Contains(r, ",") {
+			return nil, fmt.Errorf("root path %q contains comma, unsupported by --roots flag encoding", r)
+		}
+	}
 	bakPath := opts.ConfigPath + ".agenttap.bak"
 	if _, err := os.Stat(bakPath); err == nil && !opts.Force {
 		return nil, fmt.Errorf("backup %q already exists (use --force to overwrite or run unprotect first)", bakPath)
 	}
-	if err := os.WriteFile(bakPath, raw, 0600); err != nil {
+	if err := writeFileAtomic(bakPath, raw, 0600); err != nil {
 		return nil, fmt.Errorf("write backup %q: %w", bakPath, err)
 	}
 
@@ -129,7 +168,9 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 		return nil, err
 	}
 	out = append(out, '\n')
-	if err := os.WriteFile(opts.ConfigPath, out, 0600); err != nil {
+	sort.Strings(res.WrappedServers)
+	sort.Strings(res.SkippedServers)
+	if err := writeFileAtomic(opts.ConfigPath, out, 0600); err != nil {
 		return nil, err
 	}
 	return res, nil
@@ -143,7 +184,7 @@ func Restore(configPath string) (string, error) {
 	}
 	bakPath := configPath + ".agenttap.bak"
 	if orig, err := os.ReadFile(bakPath); err == nil {
-		if err := os.WriteFile(configPath, orig, 0600); err != nil {
+		if err := writeFileAtomic(configPath, orig, 0600); err != nil {
 			return "", err
 		}
 		_ = os.Remove(bakPath)

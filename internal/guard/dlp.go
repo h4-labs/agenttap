@@ -60,8 +60,10 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 
 	var out []mcp2026.Violation
 	matchedVals := make(map[string]bool)
+	matchedRuleIDs := make(map[string]bool)
 	recordMatch := func(r secretRule, m string) {
 		matchedVals[m] = true
+		matchedRuleIDs[r.id] = true
 		out = append(out, mcp2026.Violation{
 			RuleID:      r.id,
 			Severity:    r.severity,
@@ -118,12 +120,24 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 
 	current := payload
 	changedAny := false
+	var entReplacer *strings.Replacer
+	if redact && len(seenEnt) > 0 {
+		pairs := make([]string, 0, len(seenEnt)*2)
+		for val := range seenEnt {
+			if val != "" && !matchedVals[val] {
+				pairs = append(pairs, val, "[REDACTED:DLP-ENTROPY-001]")
+			}
+		}
+		if len(pairs) > 0 {
+			entReplacer = strings.NewReplacer(pairs...)
+		}
+	}
 	if redact && len(out) > 0 {
-		if redactedJSON, changed, ok := redactJSONPayload(current, matchedVals, seenEnt, entropyThreshold); ok && changed {
+		if redactedJSON, changed, ok := redactJSONPayload(current, matchedRuleIDs, seenEnt, entReplacer); ok && changed {
 			current = redactedJSON
 			changedAny = true
 		} else {
-			modified := redactPlainString(text, matchedVals, seenEnt, entropyThreshold)
+			modified := redactPlainString(text, matchedRuleIDs, entReplacer)
 			if modified != text {
 				current = []byte(modified)
 				changedAny = true
@@ -208,7 +222,7 @@ func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map
 	return nil, false, extra, true
 }
 
-func redactJSONPayload(payload []byte, matchedVals, seenEnt map[string]bool, entropyThreshold float64) ([]byte, bool, bool) {
+func redactJSONPayload(payload []byte, matchedRuleIDs, seenEnt map[string]bool, entReplacer *strings.Replacer) ([]byte, bool, bool) {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.UseNumber()
 	var root any
@@ -230,7 +244,7 @@ func redactJSONPayload(payload []byte, matchedVals, seenEnt map[string]bool, ent
 			}
 			return x
 		case string:
-			next := redactPlainString(x, matchedVals, seenEnt, entropyThreshold)
+			next := redactPlainString(x, matchedRuleIDs, entReplacer)
 			if reSensitiveKeyName.MatchString(key) && seenEnt[next] {
 				next = "[REDACTED:DLP-ENTROPY-001]"
 			}
@@ -253,17 +267,19 @@ func redactJSONPayload(payload []byte, matchedVals, seenEnt map[string]bool, ent
 	return b, true, true
 }
 
-func redactPlainString(s string, matchedVals, seenEnt map[string]bool, entropyThreshold float64) string {
+func redactPlainString(s string, matchedRuleIDs map[string]bool, entReplacer *strings.Replacer) string {
+	if len(s) < 20 {
+		return s
+	}
 	out := s
 	for _, r := range secretRules {
+		if !matchedRuleIDs[r.id] {
+			continue
+		}
 		out = r.re.ReplaceAllString(out, fmt.Sprintf("[REDACTED:%s]", r.id))
 	}
-	if entropyThreshold > 0 {
-		for val := range seenEnt {
-			if val != "" && !matchedVals[val] {
-				out = strings.ReplaceAll(out, val, "[REDACTED:DLP-ENTROPY-001]")
-			}
-		}
+	if entReplacer != nil {
+		out = entReplacer.Replace(out)
 	}
 	return out
 }
