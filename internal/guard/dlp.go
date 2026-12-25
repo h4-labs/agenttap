@@ -22,24 +22,73 @@ func SecretFingerprint12(secret string) string {
 }
 
 type secretRule struct {
-	id       string
-	name     string
-	severity string
-	re       *regexp.Regexp
-	tag      string
+	id        string
+	name      string
+	severity  string
+	re        *regexp.Regexp
+	tag       string
+	prefilter []string // mandatory exact substrings; regex skipped if none present
 }
 
 var secretRules = []secretRule{
-	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), tag: "[REDACTED:DLP-AWS-001]"},
-	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`), tag: "[REDACTED:DLP-GH-001]"},
-	{id: "DLP-GL-001", name: "GitLab Token", severity: "CRITICAL", re: regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`), tag: "[REDACTED:DLP-GL-001]"},
-	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})\b`), tag: "[REDACTED:DLP-AI-001]"},
-	{id: "DLP-PKG-001", name: "Package Registry Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9\-_]{24,})\b`), tag: "[REDACTED:DLP-PKG-001]"},
-	{id: "DLP-SG-001", name: "SendGrid API Key", severity: "HIGH", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{12,}\.[A-Za-z0-9\-_]{16,}\b`), tag: "[REDACTED:DLP-SG-001]"},
-	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{20,}\b`), tag: "[REDACTED:DLP-SLACK-001]"},
-	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b`), tag: "[REDACTED:DLP-STRIPE-001]"},
-	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`), tag: "[REDACTED:DLP-PEM-001]"},
-	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), tag: "[REDACTED:DLP-JWT-001]"},
+	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), tag: "[REDACTED:DLP-AWS-001]", prefilter: []string{"AKIA", "ASIA"}},
+	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`), tag: "[REDACTED:DLP-GH-001]", prefilter: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
+	{id: "DLP-GL-001", name: "GitLab Token", severity: "CRITICAL", re: regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`), tag: "[REDACTED:DLP-GL-001]", prefilter: []string{"glpat-"}},
+	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})\b`), tag: "[REDACTED:DLP-AI-001]", prefilter: []string{"sk-", "gsk_", "hf_", "AIza"}},
+	{id: "DLP-PKG-001", name: "Package Registry Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9\-_]{24,})\b`), tag: "[REDACTED:DLP-PKG-001]", prefilter: []string{"npm_", "pypi-"}},
+	{id: "DLP-SG-001", name: "SendGrid API Key", severity: "HIGH", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{12,}\.[A-Za-z0-9\-_]{16,}\b`), tag: "[REDACTED:DLP-SG-001]", prefilter: []string{"SG."}},
+	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{20,}\b`), tag: "[REDACTED:DLP-SLACK-001]", prefilter: []string{"xox"}},
+	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b`), tag: "[REDACTED:DLP-STRIPE-001]", prefilter: []string{"k_live_"}},
+	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`), tag: "[REDACTED:DLP-PEM-001]", prefilter: []string{"PRIVATE KEY"}},
+	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), tag: "[REDACTED:DLP-JWT-001]", prefilter: []string{"eyJ"}},
+}
+
+func hasAnySubstr(s string, subs []string) bool {
+	if len(subs) == 0 {
+		return true
+	}
+	for _, sub := range subs {
+		if strings.Contains(s, sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyEntropyHintFold(s string) bool {
+	// Zero-allocation ASCII case-insensitive scan for mandatory literal fragments
+	// of reSecretAssignment ("key", "token", "secret", "passw", "bearer").
+	hints := [...]string{"key", "token", "secret", "passw", "bearer"}
+	n := len(s)
+	for _, h := range hints {
+		m := len(h)
+		if m > n {
+			continue
+		}
+		h0 := h[0]
+		h0u := h0 - 32
+		for i := 0; i <= n-m; i++ {
+			c := s[i]
+			if c != h0 && c != h0u {
+				continue
+			}
+			ok := true
+			for j := 1; j < m; j++ {
+				b := s[i+j]
+				if b >= 'A' && b <= 'Z' {
+					b += 32
+				}
+				if b != h[j] {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (
@@ -85,6 +134,9 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 	for _, r := range secretRules {
 		seen := make(map[string]bool)
 		for _, source := range sources {
+			if !hasAnySubstr(source, r.prefilter) {
+				continue
+			}
 			for _, m := range r.re.FindAllString(source, -1) {
 				if seen[m] {
 					continue
@@ -98,6 +150,9 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 	seenEnt := make(map[string]bool)
 	if entropyThreshold > 0 {
 		for _, source := range sources {
+			if !hasAnyEntropyHintFold(source) {
+				continue
+			}
 			for _, sm := range reSecretAssignment.FindAllStringSubmatch(source, -1) {
 				if len(sm) < 2 {
 					continue
