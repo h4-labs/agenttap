@@ -26,16 +26,20 @@ type secretRule struct {
 	name     string
 	severity string
 	re       *regexp.Regexp
+	tag      string
 }
 
 var secretRules = []secretRule{
-	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)},
-	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`)},
-	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})\b`)},
-	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{20,}\b`)},
-	{id: "DLP-STRIPE-001", name: "Stripe Live Secret Key", severity: "CRITICAL", re: regexp.MustCompile(`\bsk_live_[0-9A-Za-z]{20,}\b`)},
-	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`)},
-	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`)},
+	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), tag: "[REDACTED:DLP-AWS-001]"},
+	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`), tag: "[REDACTED:DLP-GH-001]"},
+	{id: "DLP-GL-001", name: "GitLab Token", severity: "CRITICAL", re: regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`), tag: "[REDACTED:DLP-GL-001]"},
+	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})\b`), tag: "[REDACTED:DLP-AI-001]"},
+	{id: "DLP-PKG-001", name: "Package Registry Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9\-_]{24,})\b`), tag: "[REDACTED:DLP-PKG-001]"},
+	{id: "DLP-SG-001", name: "SendGrid API Key", severity: "HIGH", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{12,}\.[A-Za-z0-9\-_]{16,}\b`), tag: "[REDACTED:DLP-SG-001]"},
+	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{20,}\b`), tag: "[REDACTED:DLP-SLACK-001]"},
+	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b`), tag: "[REDACTED:DLP-STRIPE-001]"},
+	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`), tag: "[REDACTED:DLP-PEM-001]"},
+	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), tag: "[REDACTED:DLP-JWT-001]"},
 }
 
 var (
@@ -276,7 +280,7 @@ func redactPlainString(s string, matchedRuleIDs map[string]bool, entReplacer *st
 		if !matchedRuleIDs[r.id] {
 			continue
 		}
-		out = r.re.ReplaceAllString(out, fmt.Sprintf("[REDACTED:%s]", r.id))
+		out = r.re.ReplaceAllString(out, r.tag)
 	}
 	if entReplacer != nil {
 		out = entReplacer.Replace(out)
