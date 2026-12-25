@@ -338,7 +338,7 @@ func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience st
 				Detail:   "signature-verified OAuth JWT tokens must include an exp claim",
 			}}
 		}
-		if body.Exp != nil && now > *body.Exp+skewSec {
+		if body.Exp != nil && *body.Exp < now-skewSec {
 			return claims, []Violation{{
 				RuleID:   "MCP-OAUTH-005",
 				Severity: "CRITICAL",
@@ -346,7 +346,7 @@ func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience st
 				Detail:   fmt.Sprintf("token exp=%d expired relative to now=%d", *body.Exp, now),
 			}}
 		}
-		if body.Nbf != nil && now+skewSec < *body.Nbf {
+		if body.Nbf != nil && *body.Nbf > now+skewSec {
 			return claims, []Violation{{
 				RuleID:   "MCP-OAUTH-005",
 				Severity: "CRITICAL",
