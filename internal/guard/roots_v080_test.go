@@ -47,6 +47,12 @@ func TestRootsQuadrupleEncodingAndSensitivePaths(t *testing.T) {
 			t.Errorf("expected sensitive path %q blocked, got %+v", p, got)
 		}
 	}
+
+	nulRaw, _ := json.Marshal(map[string]any{"name": "read", "arguments": map[string]any{"path": "/srv/ws/ok\x00.txt"}})
+	nulGot := rp.InspectToolArgs("read", nulRaw)
+	if len(nulGot) == 0 || nulGot[0].RuleID != "MCP-ROOT-002" {
+		t.Fatalf("expected MCP-ROOT-002 for embedded NUL byte, got %+v", nulGot)
+	}
 }
 
 func FuzzCanonicalizePathString(f *testing.F) {

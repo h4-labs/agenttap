@@ -10,6 +10,8 @@ func TestAuditCIMDURLBlocksShorthandIPv4AndNAT64(t *testing.T) {
 		"https://0x7f.1/loopback",
 		"https://[64:ff9b::169.254.169.254]/latest/meta-data/",
 		"https://[64:ff9b:1::1]/internal",
+		"https://[::ffff:0:a9fe:a9fe]/translated",
+		"https://[::127.0.0.1]/compat",
 	}
 	for _, u := range cases {
 		vs := AuditCIMDURL(u)

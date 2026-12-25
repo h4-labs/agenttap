@@ -58,6 +58,7 @@ func TestInspectToolArguments_CLIFlagsSchemaAndReadOnlySQL(t *testing.T) {
 		`SELECT 1; DROP TABLE users`,
 		`WITH cte AS (INSERT INTO audit VALUES ('x') RETURNING *) SELECT * FROM cte`,
 		`/* trick */ UPDATE accounts SET role='admin'`,
+		`/*M!50000 DROP TABLE users */`,
 		`SELECT $$foo$$; ROLLBACK`,
 	}
 	for _, q := range maliciousQueries {

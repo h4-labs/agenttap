@@ -485,10 +485,10 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 			}
 			continue
 		}
-		// Block comment /* ... */ — reject MySQL executable comments /*!...*/
+		// Block comment /* ... */ — reject MySQL (/*!...) and MariaDB (/*M!...) executable comments
 		if c == '/' && i+1 < n && s[i+1] == '*' {
-			if i+2 < n && s[i+2] == '!' {
-				return nil, false, fmt.Errorf("MySQL executable SQL comment /*! disallowed in read-only mode")
+			if (i+2 < n && s[i+2] == '!') || (i+3 < n && s[i+2] == 'M' && s[i+3] == '!') {
+				return nil, false, fmt.Errorf("MySQL/MariaDB executable SQL comment disallowed in read-only mode")
 			}
 			i += 2
 			closed := false

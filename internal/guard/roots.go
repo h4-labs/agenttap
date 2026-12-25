@@ -97,7 +97,14 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 			}
 		}
 
-		if len(rp.AllowedRoots) > 0 && rp.shouldCheckRootBoundary(norm) {
+		if len(rp.AllowedRoots) > 0 && (strings.ContainsRune(raw, 0) || strings.ContainsRune(norm, 0)) {
+			addOnce(mcp2026.Violation{
+				RuleID:   "MCP-ROOT-002",
+				Severity: "CRITICAL",
+				Title:    "NUL Byte Rejected in Tool Path Argument",
+				Detail:   fmt.Sprintf("tool %q argument contains embedded NUL byte", toolName),
+			})
+		} else if len(rp.AllowedRoots) > 0 && rp.shouldCheckRootBoundary(norm) {
 			if escaped, resolved := rp.escapesAllowedRoots(norm); escaped {
 				addOnce(mcp2026.Violation{
 					RuleID:   "MCP-ROOT-002",
