@@ -40,13 +40,13 @@ var sqlTargetKeys = map[string]bool{
 var dangerousSQLFunctions = map[string]bool{
 	"LOAD_EXTENSION": true, "PG_READ_FILE": true, "PG_READ_BINARY_FILE": true,
 	"PG_LS_DIR": true, "PG_EXECUTE_SERVER_PROGRAM": true, "PG_STAT_FILE": true,
-	"PG_TERMINATE_BACKEND": true, "PG_RELOAD_CONF": true, "PG_SLEEP": true,
+	"PG_TERMINATE_BACKEND": true, "PG_CANCEL_BACKEND": true, "PG_RELOAD_CONF": true, "PG_SLEEP": true,
 	"SET_CONFIG": true, "NEXTVAL": true, "SETVAL": true,
 	"DBLINK_EXEC": true, "DBLINK": true, "DBLINK_CONNECT": true,
-	"LO_IMPORT": true, "LO_EXPORT": true, "LO_UNLINK": true, "LO_FROM_BYTEA": true,
+	"LO_IMPORT": true, "LO_EXPORT": true, "LO_UNLINK": true, "LO_FROM_BYTEA": true, "LO_PUT": true,
 	"XP_CMDSHELL": true, "LOAD_FILE": true, "SLEEP": true, "BENCHMARK": true,
 	"READ_CSV": true, "READ_CSV_AUTO": true, "READ_TEXT": true, "READ_PARQUET": true,
-	"READ_JSON": true, "READ_JSON_AUTO": true, "READ_BLOB": true,
+	"READ_JSON": true, "READ_JSON_AUTO": true, "READ_NDJSON": true, "READ_NDJSON_AUTO": true, "READ_BLOB": true,
 	"WRITEFILE": true, "READFILE": true, "COPY_TO": true,
 }
 

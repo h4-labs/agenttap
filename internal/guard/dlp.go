@@ -31,17 +31,20 @@ type secretRule struct {
 	prefilter []string // mandatory exact substrings; regex skipped if none present
 }
 
+// secretRules avoid \b on the left because "_" is a word char in RE2, which would
+// miss tokens embedded in identifiers or filenames (e.g. "KEY_ghp_...", "drop_AKIA...").
+// Group 1 captures the exact secret token so surrounding delimiters are preserved on redact.
 var secretRules = []secretRule{
-	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`), tag: "[REDACTED:DLP-AWS-001]", prefilter: []string{"AKIA", "ASIA"}},
-	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b`), tag: "[REDACTED:DLP-GH-001]", prefilter: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
-	{id: "DLP-GL-001", name: "GitLab Token", severity: "CRITICAL", re: regexp.MustCompile(`\bglpat-[A-Za-z0-9\-_]{20,}\b`), tag: "[REDACTED:DLP-GL-001]", prefilter: []string{"glpat-"}},
-	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})\b`), tag: "[REDACTED:DLP-AI-001]", prefilter: []string{"sk-", "gsk_", "hf_", "AIza"}},
-	{id: "DLP-PKG-001", name: "Package Registry Token", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9\-_]{24,})\b`), tag: "[REDACTED:DLP-PKG-001]", prefilter: []string{"npm_", "pypi-"}},
-	{id: "DLP-SG-001", name: "SendGrid API Key", severity: "HIGH", re: regexp.MustCompile(`\bSG\.[A-Za-z0-9\-_]{12,}\.[A-Za-z0-9\-_]{16,}\b`), tag: "[REDACTED:DLP-SG-001]", prefilter: []string{"SG."}},
-	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`\bxox[baprs]-[0-9A-Za-z\-]{20,}\b`), tag: "[REDACTED:DLP-SLACK-001]", prefilter: []string{"xox"}},
-	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b`), tag: "[REDACTED:DLP-STRIPE-001]", prefilter: []string{"k_live_"}},
-	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----`), tag: "[REDACTED:DLP-PEM-001]", prefilter: []string{"PRIVATE KEY"}},
-	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b`), tag: "[REDACTED:DLP-JWT-001]", prefilter: []string{"eyJ"}},
+	{id: "DLP-AWS-001", name: "AWS Access Key ID", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:AKIA|ASIA)[0-9A-Z]{16})(?:[^A-Za-z0-9]|$)`), tag: "[REDACTED:DLP-AWS-001]", prefilter: []string{"AKIA", "ASIA"}},
+	{id: "DLP-GH-001", name: "GitHub Token", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})(?:[^A-Za-z0-9]|$)`), tag: "[REDACTED:DLP-GH-001]", prefilter: []string{"ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"}},
+	{id: "DLP-GL-001", name: "GitLab Token", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(glpat-[A-Za-z0-9\-_]{20,})(?:[^A-Za-z0-9\-_]|$)`), tag: "[REDACTED:DLP-GL-001]", prefilter: []string{"glpat-"}},
+	{id: "DLP-AI-001", name: "LLM Provider API Key", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(sk-ant-[A-Za-z0-9\-_]{20,}|sk-or-v1-[A-Za-z0-9]{32,}|sk-(?:proj-)?[A-Za-z0-9\-_]{32,}|gsk_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{24,}|AIza[0-9A-Za-z\-_]{35})(?:[^A-Za-z0-9\-_]|$)`), tag: "[REDACTED:DLP-AI-001]", prefilter: []string{"sk-", "gsk_", "hf_", "AIza"}},
+	{id: "DLP-PKG-001", name: "Package Registry Token", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(npm_[A-Za-z0-9]{24,}|pypi-[A-Za-z0-9\-_]{24,})(?:[^A-Za-z0-9\-_]|$)`), tag: "[REDACTED:DLP-PKG-001]", prefilter: []string{"npm_", "pypi-"}},
+	{id: "DLP-SG-001", name: "SendGrid API Key", severity: "HIGH", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(SG\.[A-Za-z0-9\-_]{12,}\.[A-Za-z0-9\-_]{16,})(?:[^A-Za-z0-9\-_]|$)`), tag: "[REDACTED:DLP-SG-001]", prefilter: []string{"SG."}},
+	{id: "DLP-SLACK-001", name: "Slack Token", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(xox[baprs]-[0-9A-Za-z\-]{20,})(?:[^A-Za-z0-9\-]|$)`), tag: "[REDACTED:DLP-SLACK-001]", prefilter: []string{"xox"}},
+	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[0-9A-Za-z]{20,})(?:[^A-Za-z0-9]|$)`), tag: "[REDACTED:DLP-STRIPE-001]", prefilter: []string{"k_live_"}},
+	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)(-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----)`), tag: "[REDACTED:DLP-PEM-001]", prefilter: []string{"PRIVATE KEY"}},
+	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?:[^A-Za-z0-9_-]|$)`), tag: "[REDACTED:DLP-JWT-001]", prefilter: []string{"eyJ"}},
 }
 
 func hasAnySubstr(s string, subs []string) bool {
@@ -138,7 +141,7 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 			if !hasAnySubstr(source, r.prefilter) {
 				continue
 			}
-			for _, m := range r.re.FindAllString(source, -1) {
+			for _, m := range findAllGroup1(source, r.re) {
 				if seen[m] {
 					continue
 				}
@@ -374,12 +377,47 @@ func redactPlainString(s string, matchedRuleIDs map[string]bool, entReplacer *st
 		if !matchedRuleIDs[r.id] {
 			continue
 		}
-		out = r.re.ReplaceAllString(out, r.tag)
+		out = replaceSecretGroup1(out, r.re, r.tag)
 	}
 	if entReplacer != nil {
 		out = entReplacer.Replace(out)
 	}
 	return out
+}
+
+func findAllGroup1(s string, re *regexp.Regexp) []string {
+	var out []string
+	pos := 0
+	for pos < len(s) {
+		idx := re.FindStringSubmatchIndex(s[pos:])
+		if idx == nil || len(idx) < 4 || idx[2] < 0 || idx[3] <= idx[2] {
+			break
+		}
+		out = append(out, s[pos+idx[2]:pos+idx[3]])
+		pos += idx[3]
+	}
+	return out
+}
+
+func replaceSecretGroup1(s string, re *regexp.Regexp, tag string) string {
+	var b strings.Builder
+	pos := 0
+	changed := false
+	for pos < len(s) {
+		idx := re.FindStringSubmatchIndex(s[pos:])
+		if idx == nil || len(idx) < 4 || idx[2] < 0 || idx[3] <= idx[2] {
+			break
+		}
+		changed = true
+		b.WriteString(s[pos : pos+idx[2]])
+		b.WriteString(tag)
+		pos += idx[3]
+	}
+	if !changed {
+		return s
+	}
+	b.WriteString(s[pos:])
+	return b.String()
 }
 
 func ShannonEntropy(s string) float64 {

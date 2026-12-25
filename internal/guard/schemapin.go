@@ -218,7 +218,9 @@ func hasHiddenUnicode(s string) bool {
 	for _, r := range s {
 		if (r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2060 && r <= 0x2064) ||
 			(r >= 0x2066 && r <= 0x2069) ||
+			r == 0xFEFF ||
 			(r >= 0xE0000 && r <= 0xE007F) {
 			return true
 		}
