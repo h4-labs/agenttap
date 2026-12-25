@@ -83,7 +83,10 @@ func TestRunScanProtectReplayAndVerifyChain_CLI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Scan flags floating npx -y (exit 1 on default high threshold).
+	// 1. Scan rejects invalid --format with exit 2 and flags floating npx -y (exit 1 on default high threshold).
+	if rc := runScan([]string{"--no-home", "--path", tmp, "--format", "bogus"}); rc != 2 {
+		t.Fatalf("expected rc=2 for invalid --format, got %d", rc)
+	}
 	if rc := runScan([]string{"--no-home", "--path", tmp, "--format", "json"}); rc != 1 {
 		t.Fatalf("expected rc=1 for scan detecting unpinned npx -y, got %d", rc)
 	}

@@ -158,6 +158,13 @@ func runScan(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	fmtLow := strings.ToLower(strings.TrimSpace(*format))
+	switch fmtLow {
+	case "", "markdown", "md", "text", "html", "json", "sarif":
+	default:
+		fmt.Fprintf(os.Stderr, "agenttap scan: invalid --format %q (expected markdown, text, html, json, or sarif)\n", *format)
+		return 2
+	}
 
 	rep, err := scan.Run(scan.Options{
 		WorkspacePath: *path,
