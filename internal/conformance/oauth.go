@@ -251,13 +251,36 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 		ClientIDMetadataDocumentSupported bool     `json:"client_id_metadata_document_supported"`
 	}
 	fetchedAS := false
-	for _, wk := range []string{"/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"} {
-		if st, body, ferr := fetchJSONNoRedirect(ctx, client, asBase+wk); ferr == nil && st == http.StatusOK {
+	asOrigin := asu.Scheme + "://" + asu.Host
+	asPath := strings.TrimRight(asu.Path, "/")
+	candidates := []string{
+		asOrigin + "/.well-known/oauth-authorization-server" + asPath,
+		asOrigin + "/.well-known/openid-configuration" + asPath,
+	}
+	if asPath != "" {
+		candidates = append(candidates,
+			asBase+"/.well-known/oauth-authorization-server",
+			asBase+"/.well-known/openid-configuration",
+		)
+	}
+	for _, fullURL := range candidates {
+		if st, body, ferr := fetchJSONNoRedirect(ctx, client, fullURL); ferr == nil && st == http.StatusOK {
 			if json.Unmarshal(body, &asMeta) == nil {
 				fetchedAS = true
 				break
 			}
 		}
+	}
+	if fetchedAS && asMeta.Issuer != "" && strings.TrimRight(asMeta.Issuer, "/") != asBase {
+		rep.add(CheckResult{
+			RuleID:      "MCP-CONF-OAUTH-8414-ISS",
+			CWE:         "CWE-287",
+			Severity:    "HIGH",
+			Title:       "RFC 8414 Issuer Mismatch",
+			Status:      StatusFail,
+			Detail:      fmt.Sprintf("metadata issuer %q does not match advertised authorization server %q", asMeta.Issuer, authServers[0]),
+			Remediation: "Ensure AS metadata issuer matches the exact URL listed in authorization_servers[].",
+		})
 	}
 	if !fetchedAS {
 		rep.add(CheckResult{

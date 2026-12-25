@@ -95,9 +95,6 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 	if _, err := os.Stat(bakPath); err == nil && !opts.Force {
 		return nil, fmt.Errorf("backup %q already exists (use --force to overwrite or run unprotect first)", bakPath)
 	}
-	if err := writeFileAtomic(bakPath, raw, 0600); err != nil {
-		return nil, fmt.Errorf("write backup %q: %w", bakPath, err)
-	}
 
 	bin := strings.TrimSpace(opts.BinaryPath)
 	if bin == "" {
@@ -164,10 +161,12 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 	}
 
 	if len(res.WrappedServers) == 0 {
-		_ = os.Remove(bakPath)
 		res.BackupPath = ""
 		sort.Strings(res.SkippedServers)
 		return res, nil
+	}
+	if err := writeFileAtomic(bakPath, raw, 0600); err != nil {
+		return nil, fmt.Errorf("write backup %q: %w", bakPath, err)
 	}
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
@@ -218,7 +217,8 @@ func Restore(configPath string) (string, error) {
 			}
 			cmd, _ := entry["command"].(string)
 			arr, ok := entry["args"].([]any)
-			if !ok || !strings.Contains(strings.ToLower(filepath.Base(cmd)), "agenttap") || len(arr) < 3 {
+			firstArg, _ := arr[0].(string)
+			if !ok || !strings.Contains(strings.ToLower(filepath.Base(cmd)), "agenttap") || len(arr) < 3 || firstArg != "wrap" {
 				continue
 			}
 			dashIdx := -1

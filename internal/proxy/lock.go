@@ -56,7 +56,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 		return nil, "", fmt.Errorf("write initialize: %w", err)
 	}
 
-	initResp, err := readResponseForID(br, "1")
+	initResp, err := readResponseForID(br, "1", true)
 	if err != nil {
 		return nil, "", fmt.Errorf("read initialize response: %w", err)
 	}
@@ -81,7 +81,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 		if err := jsonrpc.WriteFrame(childIn, discReq, jsonrpc.FramingNDJSON); err != nil {
 			return nil, "", fmt.Errorf("write server/discover: %w", err)
 		}
-		if discResp, derr := readResponseForID(br, "1001"); derr == nil && len(discResp.Error) == 0 {
+		if discResp, derr := readResponseForID(br, "1001", false); derr == nil && len(discResp.Error) == 0 {
 			_ = json.Unmarshal(discResp.Result, &initResult)
 			if initResult.ProtocolVersion == "" {
 				initResult.ProtocolVersion = mcp2026.ProtocolVersionStateless
@@ -118,7 +118,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 		if err := jsonrpc.WriteFrame(childIn, listReq, jsonrpc.FramingNDJSON); err != nil {
 			return nil, "", fmt.Errorf("write tools/list: %w", err)
 		}
-		listResp, err := readResponseForID(br, fmt.Sprintf("%d", reqID))
+		listResp, err := readResponseForID(br, fmt.Sprintf("%d", reqID), false)
 		if err != nil {
 			return nil, "", fmt.Errorf("read tools/list response: %w", err)
 		}
@@ -140,7 +140,7 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 	return allTools, initResult.ProtocolVersion, nil
 }
 
-func readResponseForID(br *bufio.Reader, wantID string) (*jsonrpc.Message, error) {
+func readResponseForID(br *bufio.Reader, wantID string, allowRPCError bool) (*jsonrpc.Message, error) {
 	for i := 0; i < 256; i++ {
 		raw, fr, err := jsonrpc.ReadFrame(br)
 		if err != nil {
@@ -156,7 +156,7 @@ func readResponseForID(br *bufio.Reader, wantID string) (*jsonrpc.Message, error
 		if msg.IDString() != wantID {
 			continue
 		}
-		if len(msg.Error) > 0 && string(msg.Error) != "null" {
+		if !allowRPCError && len(msg.Error) > 0 && string(msg.Error) != "null" {
 			return nil, fmt.Errorf("server returned JSON-RPC error for id=%s: %s", wantID, string(msg.Error))
 		}
 		return msg, nil

@@ -135,10 +135,9 @@ func (rl *rateLimiter) allow(key string) bool {
 	if len(kept) <= rl.limit {
 		kept = append(kept, now)
 	}
-	if len(rl.hits) >= 4096 {
-		// Evict expired or oldest rate-limit bucket deterministically instead of random deletion.
-		oldestKey := ""
-		var oldestTS int64 = 1<<62 - 1
+	if _, exists := rl.hits[key]; !exists && len(rl.hits) >= 4096 {
+		// Evict only expired buckets; refuse to create new buckets while 4,096 active buckets exist
+		// so dummy tool-name floods cannot evict a real tool's live rate-limit state.
 		for k, s := range rl.hits {
 			var last int64
 			if len(s) > 0 {
@@ -146,15 +145,10 @@ func (rl *rateLimiter) allow(key string) bool {
 			}
 			if last < cutoff {
 				delete(rl.hits, k)
-				continue
-			}
-			if oldestKey == "" || last < oldestTS {
-				oldestKey = k
-				oldestTS = last
 			}
 		}
-		if len(rl.hits) >= 4096 && oldestKey != "" {
-			delete(rl.hits, oldestKey)
+		if len(rl.hits) >= 4096 {
+			return false
 		}
 	}
 	rl.hits[key] = kept

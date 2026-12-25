@@ -508,13 +508,18 @@ func tokenizeSQL(s string) ([]string, bool, error) {
 		// Quoted string '...' (including Postgres E'...' escape syntax), "..." or `...`
 		if c == '\'' || c == '"' || c == '`' {
 			quote := c
-			allowBackslash := quote != '\'' || (i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isSQLIdentChar(s[i-2])))
+			explicitEscape := quote == '\'' && i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i == 1 || !isSQLIdentChar(s[i-2]))
 			i++
 			closed := false
 			for i < n {
-				if allowBackslash && s[i] == '\\' && i+1 < n {
-					i += 2
-					continue
+				if s[i] == '\\' && i+1 < n {
+					if explicitEscape {
+						i += 2
+						continue
+					}
+					if s[i+1] == quote {
+						return nil, false, fmt.Errorf("ambiguous backslash-escaped quote in SQL literal disallowed in read-only mode")
+					}
 				}
 				if s[i] == quote {
 					if i+1 < n && s[i+1] == quote {

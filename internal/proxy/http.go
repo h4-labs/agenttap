@@ -125,7 +125,15 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		}
 
 		maxBytes := hp.Cfg.effectiveMaxBodyBytes()
-		ce := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+		ceVals := resp.Header.Values("Content-Encoding")
+		if len(ceVals) > 1 {
+			_ = resp.Body.Close()
+			return replaceWithJSONRPCError(resp, http.StatusBadGateway, -32003, "agenttap: duplicate upstream Content-Encoding header rejected")
+		}
+		ce := ""
+		if len(ceVals) == 1 {
+			ce = strings.ToLower(strings.TrimSpace(ceVals[0]))
+		}
 		var body []byte
 		var err error
 		if ce != "" && ce != "identity" {
@@ -292,7 +300,7 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			http.Error(w, "agenttap: OAuth authorization rejected", http.StatusUnauthorized)
 			return
 		}
-		if claims.Subject != "" && hp.Cfg.SessionID == "" && (claims.Verified || hp.Cfg.RequireBearer) {
+		if claims.Subject != "" && hp.Cfg.SessionID == "" && claims.Verified {
 			sessionID = claims.Subject
 		}
 
@@ -334,9 +342,12 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		var violations []mcp2026.Violation
 		violations = append(violations, oauthV...)
 
-		// If the client already supplies 2026-07-28 headers, validate strict SEP-2243 invariants BEFORE
-		// applying optional bridge header injection so header spoofing/duplicate keys cannot be masked.
-		clientHasStateless := r.Header.Get(mcp2026.HeaderProtocolVersion) >= mcp2026.ProtocolVersionStateless ||
+		// If the client already supplies 2026-07-28 headers (or duplicate Mcp-Protocol-Version headers),
+		// validate strict SEP-2243 invariants BEFORE applying optional bridge header injection so header
+		// spoofing/duplicate keys cannot be masked.
+		protoVals := r.Header.Values(mcp2026.HeaderProtocolVersion)
+		clientHasStateless := len(protoVals) > 1 ||
+			r.Header.Get(mcp2026.HeaderProtocolVersion) >= mcp2026.ProtocolVersionStateless ||
 			r.Header.Get(mcp2026.HeaderMethod) != "" ||
 			r.Header.Get(mcp2026.HeaderName) != "" ||
 			hasAnyParamHeader(r.Header)
@@ -361,9 +372,11 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			}
 		}
 
-		// JSON-RPC batch array size check (CVE-2026-117573).
+		// JSON-RPC batch array size check (CVE-2026-117573) — short-circuit full parse when exceeded.
+		batchExceeded := false
 		if maxBatch := hp.Cfg.effectiveMaxBatchSize(); maxBatch > 0 && bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")) {
 			if n, err := countBatchItems(body); err == nil && n > maxBatch {
+				batchExceeded = true
 				violations = append(violations, mcp2026.Violation{
 					RuleID:   "MCP-OOM-001",
 					Severity: "CRITICAL",
@@ -392,7 +405,7 @@ func (hp *HTTPProxy) Handler() http.Handler {
 			AgentName:       hp.Cfg.AgentName,
 		}
 
-		if len(bytes.TrimSpace(body)) > 0 {
+		if !batchExceeded && len(bytes.TrimSpace(body)) > 0 {
 			msgs, _, err := jsonrpc.ParseBatchOrMessage(body, jsonrpc.FramingNDJSON)
 			if err != nil {
 				violations = append(violations, mcp2026.Violation{
@@ -769,6 +782,25 @@ func (sr *sseInspectReader) Read(p []byte) (int, error) {
 				}
 				sr.dataLines = append(sr.dataLines, append([]byte(nil), val...))
 			} else {
+				sr.frameBytes += len(line)
+				if sr.frameBytes > maxFrame {
+					sr.emitSSEBudgetViolation(fmt.Sprintf("SSE event frame exceeded %d bytes", maxFrame))
+					sr.dataLines = nil
+					sr.otherLines = nil
+					sr.frameBytes = 0
+					sr.terminated = true
+					if sr.hp.Cfg.Enforce {
+						errObj, _ := json.Marshal(map[string]any{
+							"jsonrpc": "2.0",
+							"error":   map[string]any{"code": -32003, "message": "agenttap: SSE frame byte budget exceeded"},
+						})
+						sr.pending.WriteString("data: ")
+						sr.pending.Write(errObj)
+						sr.pending.WriteString("\n\n")
+						return sr.pending.Read(p)
+					}
+					return 0, io.EOF
+				}
 				sr.otherLines = append(sr.otherLines, append([]byte(nil), line...))
 			}
 		}
@@ -794,7 +826,19 @@ func (sr *sseInspectReader) flushBufferedEvent() {
 		return
 	}
 	for _, ol := range sr.otherLines {
-		sr.pending.Write(ol)
+		red, dv := guard.ScanAndRedactSecrets(ol, sr.hp.Cfg.RedactSecrets, sr.hp.Cfg.EntropyThreshold)
+		if len(dv) > 0 {
+			sr.hp.emit(telemetry.OCSFMCPContext{
+				EventType:   "mcp.sse_metadata",
+				Transport:   "sse",
+				Direction:   "server->client",
+				Bytes:       len(ol),
+				SessionID:   sr.meta.sessionID,
+				TraceParent: sr.meta.traceParent,
+				Blocked:     false,
+			}, dv)
+		}
+		sr.pending.Write(red)
 	}
 	if len(sr.dataLines) > 0 {
 		assembled := bytes.Join(sr.dataLines, []byte("\n"))

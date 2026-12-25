@@ -116,41 +116,51 @@ func (rp RootsPolicy) InspectToolArgs(toolName string, paramsRaw json.RawMessage
 		}
 
 		if rp.DenyIMDS {
-			var urls []string
-			if looksLikeURL(raw) {
-				urls = []string{strings.TrimSpace(raw)}
-			} else {
-				urls = reEmbeddedURL.FindAllString(raw, -1)
-			}
-			for _, ucand := range urls {
-				lu := strings.ToLower(ucand)
-				if !strings.HasPrefix(lu, "http://") && !strings.HasPrefix(lu, "https://") {
-					// Normalize non-HTTP schemes (gopher://, dict://, ftp://) to http:// solely for IP/host SSRF audit.
-					if _, rest, ok := strings.Cut(ucand, "://"); ok {
-						ucand = "http://" + rest
-					}
+			seenURL := make(map[string]bool)
+			for _, candidate := range []string{raw, norm} {
+				var urls []string
+				if looksLikeURL(candidate) {
+					urls = []string{strings.TrimSpace(candidate)}
+				} else {
+					urls = reEmbeddedURL.FindAllString(candidate, -1)
 				}
-				for _, v := range mcp2026.AuditCIMDURL(ucand) {
-					if v.RuleID == "MCP-CIMD-005" || v.RuleID == "MCP-CIMD-006" {
-						addOnce(mcp2026.Violation{
-							RuleID:   "MCP-SSRF-001",
-							Severity: "CRITICAL",
-							Title:    "Non-Public or Cloud Metadata SSRF Target in Tool Arguments",
-							Detail:   fmt.Sprintf("tool %q: %s", toolName, v.Detail),
-						})
+				for _, ucand := range urls {
+					if seenURL[ucand] {
+						continue
+					}
+					seenURL[ucand] = true
+					lu := strings.ToLower(ucand)
+					if !strings.HasPrefix(lu, "http://") && !strings.HasPrefix(lu, "https://") {
+						// Normalize non-HTTP schemes (gopher://, dict://, ftp://) to http:// solely for IP/host SSRF audit.
+						if _, rest, ok := strings.Cut(ucand, "://"); ok {
+							ucand = "http://" + rest
+						}
+					}
+					for _, v := range mcp2026.AuditCIMDURL(ucand) {
+						if v.RuleID == "MCP-CIMD-005" || v.RuleID == "MCP-CIMD-006" {
+							addOnce(mcp2026.Violation{
+								RuleID:   "MCP-SSRF-001",
+								Severity: "CRITICAL",
+								Title:    "Non-Public or Cloud Metadata SSRF Target in Tool Arguments",
+								Detail:   fmt.Sprintf("tool %q: %s", toolName, v.Detail),
+							})
+						}
 					}
 				}
 			}
 		}
 
 		if rp.DenyShellPipes {
-			if m := reShellPipe.FindString(raw); m != "" {
-				addOnce(mcp2026.Violation{
-					RuleID:   "MCP-ARG-003",
-					Severity: "HIGH",
-					Title:    "Shell Pipe or Reverse-Shell Pattern in Tool Arguments",
-					Detail:   fmt.Sprintf("tool %q argument contains %q", toolName, strings.TrimSpace(m)),
-				})
+			for _, candidate := range []string{raw, norm} {
+				if m := reShellPipe.FindString(candidate); m != "" {
+					addOnce(mcp2026.Violation{
+						RuleID:   "MCP-ARG-003",
+						Severity: "HIGH",
+						Title:    "Shell Pipe or Reverse-Shell Pattern in Tool Arguments",
+						Detail:   fmt.Sprintf("tool %q argument contains %q", toolName, strings.TrimSpace(m)),
+					})
+					break
+				}
 			}
 		}
 	}
@@ -191,6 +201,12 @@ func CanonicalizePathString(s string) string {
 	}
 	if strings.HasPrefix(slashed, "//") && !strings.HasPrefix(slashed, "///") {
 		return "//" + strings.TrimLeft(path.Clean(slashed), "/")
+	}
+	if idx := strings.Index(slashed, "://"); idx > 0 {
+		scheme := strings.ToLower(slashed[:idx])
+		if scheme == "http" || scheme == "https" || scheme == "ftp" || scheme == "gopher" || scheme == "dict" {
+			return slashed
+		}
 	}
 	if strings.Contains(slashed, "/") {
 		return path.Clean(slashed)
@@ -370,7 +386,8 @@ func ExtractJSONStrings(raw json.RawMessage) []string {
 				walk(item)
 			}
 		case map[string]any:
-			for _, val := range x {
+			for k, val := range x {
+				out = append(out, k)
 				walk(val)
 			}
 		}

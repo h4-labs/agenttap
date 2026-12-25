@@ -2,6 +2,7 @@ package conformance
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 )
 
@@ -105,7 +106,7 @@ func (r Report) ToSARIF(toolVersion string) ([]byte, error) {
 			Locations: []SARIFLocation{
 				{
 					PhysicalLocation: SARIFPhysicalLocation{
-						ArtifactLocation: SARIFArtifactLocation{URI: r.Target},
+						ArtifactLocation: SARIFArtifactLocation{URI: encodeConformanceSARIFURI(r.Target)},
 					},
 				},
 			},
@@ -155,4 +156,21 @@ func sarifSecuritySeverity(sev string) string {
 	default:
 		return "1.0"
 	}
+}
+
+func encodeConformanceSARIFURI(p string) string {
+	s := strings.ReplaceAll(p, `\`, "/")
+	prefix := ""
+	if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		prefix = "file:///" + s[:2]
+		s = s[2:]
+	}
+	parts := strings.Split(s, "/")
+	for i, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		parts[i] = url.PathEscape(seg)
+	}
+	return prefix + strings.Join(parts, "/")
 }

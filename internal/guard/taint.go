@@ -48,6 +48,7 @@ func DefaultTaintConfig() TaintConfig {
 
 type sessionTaint struct {
 	tainted bool
+	lastSeq uint64
 	sources []TaintSource
 }
 
@@ -56,6 +57,7 @@ type sessionTaint struct {
 type TaintTracker struct {
 	mu       sync.Mutex
 	cfg      TaintConfig
+	seq      uint64
 	sessions map[string]*sessionTaint
 }
 
@@ -138,17 +140,17 @@ func (tt *TaintTracker) InspectToolCall(sessionID, toolName, requestID string, m
 					}
 				}
 				if len(tt.sessions) >= 4096 {
-					// All 4,096 slots are tainted: evict the oldest tainted entry by last source timestamp.
+					// All 4,096 slots are tainted: evict the oldest tainted entry by monotonic sequence.
 					oldestKey := ""
-					oldestTS := ""
+					var oldestSeq uint64
 					for k, v := range tt.sessions {
-						ts := ""
-						if v != nil && len(v.sources) > 0 {
-							ts = v.sources[len(v.sources)-1].Timestamp
+						var seq uint64
+						if v != nil {
+							seq = v.lastSeq
 						}
-						if oldestKey == "" || ts < oldestTS {
+						if oldestKey == "" || seq < oldestSeq {
 							oldestKey = k
-							oldestTS = ts
+							oldestSeq = seq
 						}
 					}
 					if oldestKey != "" {
@@ -159,6 +161,8 @@ func (tt *TaintTracker) InspectToolCall(sessionID, toolName, requestID string, m
 			st = &sessionTaint{}
 			tt.sessions[sid] = st
 		}
+		tt.seq++
+		st.lastSeq = tt.seq
 		st.tainted = true
 		// Cap stored provenance chain cleanly to bound memory.
 		if len(st.sources) >= 32 {
@@ -190,13 +194,8 @@ func (tt *TaintTracker) classifySource(toolName string, meta *ToolMeta) (string,
 }
 
 func (tt *TaintTracker) classifySink(toolName string, meta *ToolMeta) (string, bool) {
-	if meta != nil {
-		if meta.Annotations.DestructiveHint != nil && *meta.Annotations.DestructiveHint {
-			return "destructiveHint=true", true
-		}
-		if meta.Annotations.ReadOnlyHint != nil && *meta.Annotations.ReadOnlyHint {
-			return "", false
-		}
+	if meta != nil && meta.Annotations.DestructiveHint != nil && *meta.Annotations.DestructiveHint {
+		return "destructiveHint=true", true
 	}
 	if matchesAnyPattern(toolName, tt.cfg.SinkPatterns) {
 		return "external mutation/egress sink", true

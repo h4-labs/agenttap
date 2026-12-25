@@ -96,7 +96,7 @@ func hasAnyEntropyHintFold(s string) bool {
 }
 
 var (
-	reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|bearer)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
+	reSecretAssignment = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|password|passwd|bearer|[\w-]*secret[\w-]*)\s*["']?\s*[:=]\s*["']?([A-Za-z0-9+/=_\-!@#$%^&*~.]{24,})["']?`)
 	reSensitiveKeyName = regexp.MustCompile(`(?i)(?:api[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|bearer|password|passwd|secret)`)
 )
 
@@ -208,7 +208,7 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 		}
 	}
 
-	if hasUnicodeEscape || (len(current) <= 2*1024*1024 && bytes.ContainsAny(current, `"{`)) {
+	if hasUnicodeEscape || (len(current) <= 4*1024*1024 && bytes.ContainsAny(current, `"{`)) {
 		if doc, changed, vExtra, ok := inspectStructuredJSON(current, redact, matchedVals, seenEnt, entropyThreshold); ok {
 			out = append(out, vExtra...)
 			if redact && changed {

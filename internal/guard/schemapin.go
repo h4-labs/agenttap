@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"unicode"
 
 	"github.com/h4-labs/agenttap/internal/mcp2026"
 )
@@ -202,7 +203,7 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 			sp.hashes[t.Name] = digest
 			sp.meta[t.Name] = tm
 		}
-		if hasHiddenUnicode(t.Description) || hasHiddenUnicode(t.Title) {
+		if hasHiddenUnicode(t.Name) || hasHiddenUnicode(t.Description) || hasHiddenUnicode(t.Title) {
 			out = append(out, mcp2026.Violation{
 				RuleID:   "MCP-UNICODE-001",
 				Severity: "CRITICAL",
@@ -216,12 +217,17 @@ func (sp *SchemaPin) InspectToolsList(resultRaw json.RawMessage) ([]mcp2026.Viol
 
 func hasHiddenUnicode(s string) bool {
 	for _, r := range s {
-		if (r >= 0x200B && r <= 0x200F) ||
+		if unicode.Is(unicode.Cf, r) ||
+			r == 0x034F ||
+			r == 0x180E ||
+			(r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
 			(r >= 0x2060 && r <= 0x2064) ||
 			(r >= 0x2066 && r <= 0x2069) ||
+			(r >= 0xFE00 && r <= 0xFE0F) ||
 			r == 0xFEFF ||
-			(r >= 0xE0000 && r <= 0xE007F) {
+			(r >= 0xE0000 && r <= 0xE007F) ||
+			(r >= 0xE0100 && r <= 0xE01EF) {
 			return true
 		}
 	}

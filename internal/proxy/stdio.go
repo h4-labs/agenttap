@@ -53,6 +53,12 @@ func (sp *StdioProxy) popTranslatedID(id string) string {
 	tf := sp.translatedIDs[id]
 	if tf != "" {
 		delete(sp.translatedIDs, id)
+		for i, oid := range sp.translatedOrder {
+			if oid == id {
+				sp.translatedOrder = append(sp.translatedOrder[:i], sp.translatedOrder[i+1:]...)
+				break
+			}
+		}
 	}
 	return tf
 }
@@ -187,16 +193,39 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		}
 	}
 
-	if msgs, isBatch, err := jsonrpc.ParseBatchOrMessage(raw, fr); err == nil {
-		maxBatch := sp.Cfg.effectiveMaxBatchSize()
-		if isBatch && maxBatch > 0 && len(msgs) > maxBatch {
-			violations = append(violations, mcp2026.Violation{
-				RuleID:   "MCP-DOS-BATCH-001",
-				Severity: "HIGH",
-				Title:    "JSON-RPC Batch Exceeded MaxBatchSize",
-				Detail:   "stdio client batch exceeded configured MaxBatchSize limit",
-			})
+	batchSkipParse := false
+	if maxBatch := sp.Cfg.effectiveMaxBatchSize(); maxBatch > 0 && len(raw) > 0 {
+		for _, b := range raw {
+			if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+				continue
+			}
+			if b == '[' {
+				if n, err := countBatchItems(raw); err == nil && n > maxBatch {
+					violations = append(violations, mcp2026.Violation{
+						RuleID:   "MCP-DOS-BATCH-001",
+						Severity: "HIGH",
+						Title:    "JSON-RPC Batch Exceeded MaxBatchSize",
+						Detail:   "stdio client batch exceeded configured MaxBatchSize limit",
+					})
+					parseCap := maxBatch
+					if parseCap < 256 {
+						parseCap = 256
+					}
+					if n > parseCap {
+						batchSkipParse = true
+					}
+				}
+			}
+			break
 		}
+	}
+
+	if msgs, _, err := func() ([]*jsonrpc.Message, bool, error) {
+		if batchSkipParse {
+			return nil, true, errors.New("batch exceeded MaxBatchSize parse cap")
+		}
+		return jsonrpc.ParseBatchOrMessage(raw, fr)
+	}(); err == nil {
 		for _, msg := range msgs {
 			if len(msg.ID) > 0 && string(msg.ID) != "null" {
 				blockedIDs = append(blockedIDs, msg.ID)
