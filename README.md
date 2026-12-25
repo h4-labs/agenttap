@@ -30,7 +30,7 @@ agenttap demo
 ```
 
 ```text
-agenttap 0.7.5 — offline security simulation (zero network, zero cloud)
+agenttap 0.8.0 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
@@ -88,6 +88,8 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
 ```
 
 See [`.pre-commit-hooks.yaml`](.pre-commit-hooks.yaml) for local git hooks and [`Dockerfile`](Dockerfile) for a minimal `FROM scratch` container.
+
+Additional CLI subcommands: `agenttap wrap` (inline `stdio` proxy wrapper), `agenttap lock` / `agenttap verify` (RFC 8785 JCS tool lockfile generation and drift check), `agenttap audit-cimd` (OAuth CIMD URL SSRF check), `agenttap audit-registry` (passive MCP Registry metadata audit), `agenttap conformance` (MCP 2026-07-28 + OAuth probe suite), `agenttap replay` / `agenttap verify-chain` (OCSF log review and integrity check), and `agenttap version`.
 
 ---
 

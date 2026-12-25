@@ -8,7 +8,7 @@ All measurements recorded on a single host (`12th Gen Intel(R) Core(TM) i9-12900
 go test -bench=. -benchmem -run=^$ ./internal/mcp2026 ./internal/guard ./internal/telemetry
 ```
 
-## Measured Latency & Allocations (`v0.5.0`)
+## Measured Latency & Allocations (`v0.5.0` Baseline; See Note for `v0.8.0`)
 
 | Operation | Latency (`ns/op`) | Throughput (ops/s) | Memory (`B/op`) | Allocations (`allocs/op`) |
 |---|---:|---:|---:|---:|
