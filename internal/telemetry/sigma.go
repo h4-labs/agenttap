@@ -756,14 +756,37 @@ func parseInlineList(v string) []string {
 	}
 	var out []string
 	var cur strings.Builder
-	var inS, inD bool
+	var inS, inD, esc bool
 	for i := 0; i < len(inner); i++ {
 		c := inner[i]
-		if c == '\'' && !inD {
-			inS = !inS
-		} else if c == '"' && !inS {
-			inD = !inD
-		} else if c == ',' && !inS && !inD {
+		if inD {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inD = false
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if inS {
+			if c == '\'' {
+				if i+1 < len(inner) && inner[i+1] == '\'' {
+					cur.WriteByte(c)
+					i++
+				} else {
+					inS = false
+				}
+			}
+			cur.WriteByte(c)
+			continue
+		}
+		if c == '\'' {
+			inS = true
+		} else if c == '"' {
+			inD = true
+		} else if c == ',' {
 			if item := unquote(strings.TrimSpace(cur.String())); item != "" {
 				out = append(out, item)
 			}

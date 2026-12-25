@@ -42,7 +42,7 @@ func ReplayOCSF(r io.Reader, eng *SigmaEngine) (*ReplayReport, error) {
 	br := bufio.NewReaderSize(r, 1024*1024)
 	lineNo := 0
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readLineBounded(br, maxOCSFLineBytes)
 		if len(line) > 0 {
 			lineNo++
 			trimmed := strings.TrimSpace(string(line))

@@ -106,4 +106,13 @@ detection:
 	if decoded.ClassUID != 2004 || decoded.Severity != "Critical" || len(decoded.SigmaMatches) != 1 || decoded.AICapability == nil || decoded.MessageTraceUID == "" {
 		t.Fatalf("unexpected decoded OCSF event: %+v", decoded)
 	}
+
+	// Verify bounded JSONL line reader refuses oversized lines without unbounded allocation.
+	huge := strings.Repeat("a", maxOCSFLineBytes+128)
+	if _, err := VerifyOCSFChain(strings.NewReader(huge), nil); err == nil {
+		t.Fatal("expected VerifyOCSFChain to reject oversized line")
+	}
+	if _, err := ReplayOCSF(strings.NewReader(huge), eng); err == nil {
+		t.Fatal("expected ReplayOCSF to reject oversized line")
+	}
 }

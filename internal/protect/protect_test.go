@@ -123,4 +123,14 @@ func TestProtectAndRestore_EdgeCases(t *testing.T) {
 	if _, err := Restore(""); err == nil {
 		t.Fatal("expected error on empty restore path")
 	}
+	// Restore without backup must preserve entries whose wrapped tail contains non-string args.
+	mixedPath := filepath.Join(dir, "mixed.json")
+	mixed := []byte(`{"mcpServers":{"weird":{"command":"agenttap","args":["wrap","--","node","srv.js",123]}}}`)
+	if err := os.WriteFile(mixedPath, mixed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	msg2, err := Restore(mixedPath)
+	if err != nil || !bytes.Contains([]byte(msg2), []byte("unwrapped 0 server")) {
+		t.Fatalf("expected Restore to skip malformed wrapped args without dropping elements, got msg=%q err=%v", msg2, err)
+	}
 }

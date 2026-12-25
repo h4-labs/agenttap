@@ -2,13 +2,48 @@ package scan
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"html/template"
 	"strings"
 )
 
+const scanHTMLInlineScript = `(function(){
+  var sev = "ALL";
+  var btns = document.querySelectorAll(".btn[data-sev]");
+  var q = document.getElementById("q");
+  function apply(){
+    var term = q ? q.value.toLowerCase() : "";
+    document.querySelectorAll(".finding-row").forEach(function(row){
+      var sOk = sev === "ALL" || row.getAttribute("data-sev") === sev;
+      var qOk = !term || row.textContent.toLowerCase().indexOf(term) !== -1;
+      row.style.display = (sOk && qOk) ? "" : "none";
+    });
+  }
+  btns.forEach(function(b){
+    b.addEventListener("click", function(){
+      btns.forEach(function(x){ x.classList.remove("active"); });
+      b.classList.add("active");
+      sev = b.getAttribute("data-sev");
+      apply();
+    });
+  });
+  if(q) q.addEventListener("input", apply);
+})();`
+
+var scanHTMLCSPAttr = func() template.HTMLAttr {
+	sum := sha256.Sum256([]byte(scanHTMLInlineScript))
+	csp := "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-" +
+		base64.StdEncoding.EncodeToString(sum[:]) +
+		"'; base-uri 'none'; form-action 'none';"
+	return template.HTMLAttr(`content="` + csp + `"`)
+}()
+
 type htmlTemplateData struct {
-	Report      *Report
-	ToolVersion string
+	CSPAttr      template.HTMLAttr
+	InlineScript template.JS
+	Report       *Report
+	ToolVersion  string
 }
 
 var scanHTMLTemplate = template.Must(template.New("agenttap_scan").Funcs(template.FuncMap{
@@ -18,6 +53,7 @@ var scanHTMLTemplate = template.Must(template.New("agenttap_scan").Funcs(templat
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" {{.CSPAttr}}>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>agenttap Security Audit Report</title>
 <style>
@@ -116,30 +152,7 @@ var scanHTMLTemplate = template.Must(template.New("agenttap_scan").Funcs(templat
   <div class="empty">No MCP servers configured in the scanned scope.</div>
   {{end}}
 </div>
-<script>
-(function(){
-  var sev = "ALL";
-  var btns = document.querySelectorAll(".btn[data-sev]");
-  var q = document.getElementById("q");
-  function apply(){
-    var term = q ? q.value.toLowerCase() : "";
-    document.querySelectorAll(".finding-row").forEach(function(row){
-      var sOk = sev === "ALL" || row.getAttribute("data-sev") === sev;
-      var qOk = !term || row.textContent.toLowerCase().indexOf(term) !== -1;
-      row.style.display = (sOk && qOk) ? "" : "none";
-    });
-  }
-  btns.forEach(function(b){
-    b.addEventListener("click", function(){
-      btns.forEach(function(x){ x.classList.remove("active"); });
-      b.classList.add("active");
-      sev = b.getAttribute("data-sev");
-      apply();
-    });
-  });
-  if(q) q.addEventListener("input", apply);
-})();
-</script>
+<script>{{.InlineScript}}</script>
 </body>
 </html>
 `))
@@ -151,8 +164,10 @@ func (r *Report) FormatHTML(toolVersion string) (string, error) {
 	}
 	var buf bytes.Buffer
 	if err := scanHTMLTemplate.Execute(&buf, htmlTemplateData{
-		Report:      r,
-		ToolVersion: toolVersion,
+		CSPAttr:      scanHTMLCSPAttr,
+		InlineScript: template.JS(scanHTMLInlineScript),
+		Report:       r,
+		ToolVersion:  toolVersion,
 	}); err != nil {
 		return "", err
 	}

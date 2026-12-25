@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,31 @@ import (
 	"io"
 	"strings"
 )
+
+const maxOCSFLineBytes = 16 * 1024 * 1024
+
+// readLineBounded reads up to maxBytes for a single JSONL line without unbounded heap growth.
+func readLineBounded(br *bufio.Reader, maxBytes int) ([]byte, error) {
+	var out []byte
+	for {
+		frag, err := br.ReadSlice('\n')
+		if err == bufio.ErrBufferFull {
+			if len(out)+len(frag) > maxBytes {
+				return nil, fmt.Errorf("JSONL line exceeds max size (%d bytes)", maxBytes)
+			}
+			out = append(out, frag...)
+			continue
+		}
+		if len(out)+len(frag) > maxBytes {
+			return nil, fmt.Errorf("JSONL line exceeds max size (%d bytes)", maxBytes)
+		}
+		if len(out) == 0 {
+			return bytes.Clone(frag), err
+		}
+		out = append(out, frag...)
+		return out, err
+	}
+}
 
 // CanonicalEventHash computes a deterministic SHA-256 digest over an OCSFEvent excluding record_integrity.
 func CanonicalEventHash(ev OCSFEvent) string {
@@ -53,7 +79,7 @@ func VerifyOCSFChain(r io.Reader, hmacKey []byte) (ChainReport, error) {
 
 	lineNo := 0
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readLineBounded(br, maxOCSFLineBytes)
 		if len(line) > 0 {
 			lineNo++
 			trimmed := strings.TrimSpace(string(line))

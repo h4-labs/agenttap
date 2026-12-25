@@ -410,16 +410,24 @@ func isSensitiveName(name string) bool {
 	return strings.Contains(u, "TOKEN") ||
 		strings.Contains(u, "SECRET") ||
 		strings.Contains(u, "PASSWORD") ||
+		strings.Contains(u, "PASSWD") ||
 		strings.Contains(u, "API_KEY") ||
 		strings.Contains(u, "APIKEY") ||
+		strings.Contains(u, "PRIVATE_KEY") ||
+		strings.Contains(u, "ACCESS_KEY") ||
+		strings.Contains(u, "CREDENTIAL") ||
 		u == "AUTHORIZATION" ||
 		u == "X-API-KEY"
 }
 
 func hasHiddenUnicode(s string) bool {
-	for _, r := range s {
+	for i, r := range s {
+		if r == 0xFEFF && i > 0 {
+			return true
+		}
 		if (r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2060 && r <= 0x2064) ||
 			(r >= 0x2066 && r <= 0x2069) ||
 			(r >= 0xE0000 && r <= 0xE007F) {
 			return true

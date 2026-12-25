@@ -368,8 +368,10 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 	})
 
 	// 1. Check command & args for shell injection / metacharacters (CVE-2026-21518).
+	// Redact secrets before embedding raw command/arg snippets into findings.
 	if cmd != "" {
 		if reShellMeta.MatchString(cmd) {
+			redCmd, _ := guard.ScanAndRedactSecrets([]byte(cmd), true, 4.5)
 			rep.addFinding(Finding{
 				RuleID:      "SCAN-CMD-001",
 				CWE:         "CWE-78",
@@ -379,12 +381,17 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 				Server:      srvName,
 				File:        filePath,
 				Title:       "Shell Metacharacters in MCP Server Command",
-				Detail:      fmt.Sprintf("server %q command %q contains shell chaining metacharacters", srvName, cmd),
+				Detail:      fmt.Sprintf("server %q command %q contains shell chaining metacharacters", srvName, string(redCmd)),
 				Remediation: "Invoke direct executable binaries with explicit args[] instead of shell strings.",
 			})
 		}
-		for _, a := range args {
-			if reShellMeta.MatchString(a) && !isWrappedByAgenttap(cmd, args) {
+		checkArgs := args
+		if isWrappedByAgenttap(cmd, args) {
+			checkArgs = wrappedChildArgs(args)
+		}
+		for _, a := range checkArgs {
+			if reShellMeta.MatchString(a) {
+				redArg, _ := guard.ScanAndRedactSecrets([]byte(a), true, 4.5)
 				rep.addFinding(Finding{
 					RuleID:      "SCAN-CMD-001",
 					CWE:         "CWE-78",
@@ -394,7 +401,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 					Server:      srvName,
 					File:        filePath,
 					Title:       "Shell Metacharacters in MCP Server Arguments",
-					Detail:      fmt.Sprintf("server %q argument %q contains shell control tokens", srvName, trimPreview(a, 60)),
+					Detail:      fmt.Sprintf("server %q argument %q contains shell control tokens", srvName, trimPreview(string(redArg), 60)),
 					Remediation: "Avoid passing shell expressions through stdio args[]; validate fixed parameters.",
 				})
 				break
@@ -404,6 +411,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 
 	// 2. Supply-chain mutable package checks (npx -y, uvx, docker :latest, git branch).
 	if reason, unpinned := detectMutableSupplyChain(cmd, args); unpinned {
+		redReason, _ := guard.ScanAndRedactSecrets([]byte(reason), true, 4.5)
 		rep.addFinding(Finding{
 			RuleID:      "SCAN-SUP-001",
 			CWE:         "CWE-494",
@@ -413,7 +421,7 @@ func auditServerEntry(rep *Report, scope, client, srvName, filePath, cmd string,
 			Server:      srvName,
 			File:        filePath,
 			Title:       "Unpinned Mutable MCP Package or Image Reference",
-			Detail:      fmt.Sprintf("server %q: %s", srvName, reason),
+			Detail:      fmt.Sprintf("server %q: %s", srvName, string(redReason)),
 			Remediation: "Pin exact immutable versions or SHA-256 digests and lock schemas with `agenttap lock`.",
 		})
 	}
@@ -557,7 +565,7 @@ func scanSkillsTree(rep *Report, scope, rootDir string) {
 		if upper != "SKILL.MD" && upper != "AGENTS.MD" && upper != "CLAUDE.MD" && upper != "GEMINI.MD" && !isRuleDir {
 			return nil
 		}
-		raw, err := os.ReadFile(path)
+		raw, err := readConfigBounded(path, 4<<20)
 		if err != nil || len(raw) == 0 {
 			return nil
 		}
@@ -674,38 +682,69 @@ func detectMutableSupplyChain(cmd string, args []string) (string, bool) {
 	switch base {
 	case "npx":
 		hasYes := false
-		pkg := ""
-		for _, a := range args {
+		var pkgs []string
+		for i := 0; i < len(args); i++ {
+			a := args[i]
 			if a == "-y" || a == "--yes" {
 				hasYes = true
 				continue
 			}
-			if !strings.HasPrefix(a, "-") && pkg == "" {
-				pkg = a
+			if a == "-p" || a == "--package" {
+				if i+1 < len(args) {
+					pkgs = append(pkgs, args[i+1])
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--package=") {
+				if v := strings.TrimPrefix(a, "--package="); v != "" {
+					pkgs = append(pkgs, v)
+				}
+				continue
+			}
+			if a == "--" {
+				break
+			}
+			if !strings.HasPrefix(a, "-") && len(pkgs) == 0 {
+				pkgs = append(pkgs, a)
 			}
 		}
-		if pkg != "" && (hasYes || (!strings.Contains(pkg[1:], "@") && reNPXFloating.MatchString(pkg)) || strings.HasSuffix(pkg, "@latest")) {
-			return fmt.Sprintf("unpinned npx execution of %q (auto-installs floating upstream code)", pkg), true
+		for _, pkg := range pkgs {
+			if pkg == "" {
+				continue
+			}
+			pinned := isPinnedNPXSpec(pkg)
+			if (hasYes && !pinned) || (!strings.Contains(pkg[1:], "@") && reNPXFloating.MatchString(pkg)) || !pinned && strings.Contains(pkg[1:], "@") {
+				return fmt.Sprintf("unpinned npx execution of %q (auto-installs floating upstream code)", pkg), true
+			}
 		}
 	case "uvx":
-		for _, a := range args {
-			if strings.HasPrefix(a, "-") {
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			spec := a
+			if a == "--from" {
+				if i+1 < len(args) {
+					spec = args[i+1]
+					i++
+				} else {
+					continue
+				}
+			} else if strings.HasPrefix(a, "--from=") {
+				spec = strings.TrimPrefix(a, "--from=")
+			} else if strings.HasPrefix(a, "-") {
 				continue
 			}
-			if strings.HasPrefix(a, "--from") {
-				continue
+			if reGitMutableURL.MatchString(spec) && !reGitCommitSHA.MatchString(spec) {
+				return fmt.Sprintf("uvx fetches mutable git URL %q without commit SHA", spec), true
 			}
-			if reGitMutableURL.MatchString(a) && !reGitCommitSHA.MatchString(a) {
-				return fmt.Sprintf("uvx fetches mutable git URL %q without commit SHA", a), true
-			}
-			if !strings.Contains(a, "==") && !strings.Contains(a, "@sha256:") {
-				return fmt.Sprintf("unpinned uvx package %q without exact == version", a), true
+			if !strings.Contains(spec, "==") && !strings.Contains(spec, "@sha256:") && !reGitCommitSHA.MatchString(spec) {
+				return fmt.Sprintf("unpinned uvx package %q without exact == version", spec), true
 			}
 			break
 		}
 	case "docker", "podman":
 		for _, a := range args {
-			if strings.HasSuffix(a, ":latest") {
+			if strings.HasSuffix(a, ":latest") && !strings.Contains(a, "@sha256:") {
 				return fmt.Sprintf("container image %q uses mutable :latest tag without @sha256 digest", a), true
 			}
 		}
@@ -713,9 +752,27 @@ func detectMutableSupplyChain(cmd string, args []string) (string, bool) {
 	return "", false
 }
 
+func isPinnedNPXSpec(pkg string) bool {
+	if len(pkg) < 2 {
+		return false
+	}
+	idx := strings.LastIndex(pkg, "@")
+	if idx <= 0 || idx+1 >= len(pkg) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(pkg[idx+1:])) {
+	case "latest", "next", "canary", "beta", "alpha", "rc", "nightly", "dev", "head", "*":
+		return false
+	}
+	return true
+}
+
 func isWrappedByAgenttap(cmd string, args []string) bool {
 	if strings.Contains(strings.ToLower(filepath.Base(cmd)), "agenttap") {
 		for _, a := range args {
+			if a == "--" {
+				break
+			}
 			if a == "wrap" {
 				return true
 			}
@@ -724,10 +781,26 @@ func isWrappedByAgenttap(cmd string, args []string) bool {
 	return false
 }
 
+func wrappedChildArgs(args []string) []string {
+	for i, a := range args {
+		if a == "--" {
+			if i+2 < len(args) {
+				return args[i+2:]
+			}
+			return nil
+		}
+	}
+	return nil
+}
+
 func hasHiddenUnicodeRune(s string) bool {
-	for _, r := range s {
+	for i, r := range s {
+		if r == 0xFEFF && i > 0 {
+			return true
+		}
 		if (r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2060 && r <= 0x2064) ||
 			(r >= 0x2066 && r <= 0x2069) ||
 			(r >= 0xE0000 && r <= 0xE007F) {
 			return true
@@ -751,10 +824,17 @@ func stringMap(raw any) map[string]string {
 }
 
 func trimPreview(s string, max int) string {
-	if len(s) <= max {
-		return s
+	if max <= 3 {
+		return "..."
 	}
-	return s[:max-3] + "..."
+	count := 0
+	for i := range s {
+		if count == max-3 {
+			return s[:i] + "..."
+		}
+		count++
+	}
+	return s
 }
 
 func levenshtein(a, b string) int {

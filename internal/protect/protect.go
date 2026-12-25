@@ -229,12 +229,22 @@ func Restore(configPath string) (string, error) {
 				}
 			}
 			if dashIdx >= 0 && dashIdx+1 < len(arr) {
-				origCmd, _ := arr[dashIdx+1].(string)
+				origCmd, ok := arr[dashIdx+1].(string)
+				if !ok || origCmd == "" {
+					continue
+				}
 				var origArgs []string
+				allStrings := true
 				for _, item := range arr[dashIdx+2:] {
-					if s, ok := item.(string); ok {
-						origArgs = append(origArgs, s)
+					s, ok := item.(string)
+					if !ok {
+						allStrings = false
+						break
 					}
+					origArgs = append(origArgs, s)
+				}
+				if !allStrings {
+					continue
 				}
 				entry["command"] = origCmd
 				if len(origArgs) > 0 {
@@ -289,7 +299,9 @@ func WriteSRTSettings(outPath string, allowedDomains []string) error {
 	}
 	b = append(b, '\n')
 	if dir := filepath.Dir(outPath); dir != "." {
-		_ = os.MkdirAll(dir, 0o700)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
 	}
-	return os.WriteFile(outPath, b, 0o600)
+	return writeFileAtomic(outPath, b, 0o600)
 }

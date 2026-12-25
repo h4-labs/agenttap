@@ -116,9 +116,22 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 		prmURL = origin + "/.well-known/oauth-protected-resource"
 	}
 
-	// Verify same-origin / SSRF safety of prmURL and fetch Protected Resource Metadata.
-	if pu, perr := url.Parse(prmURL); perr == nil {
+	// Verify same-origin / SSRF safety of prmURL before fetching Protected Resource Metadata.
+	prmBlocked := false
+	if pu, perr := url.Parse(prmURL); perr != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+		prmBlocked = true
+		rep.add(CheckResult{
+			RuleID:      "MCP-CONF-OAUTH-SSRF",
+			CWE:         "CWE-918",
+			Severity:    "CRITICAL",
+			Title:       "Invalid Protected Resource Metadata URL",
+			Status:      StatusFail,
+			Detail:      fmt.Sprintf("refusing to fetch malformed resource_metadata URL %q", prmURL),
+			Remediation: "Use a valid HTTPS URL on the same origin for RFC 9728 metadata.",
+		})
+	} else {
 		if !strings.EqualFold(pu.Host, u.Host) {
+			prmBlocked = true
 			rep.add(CheckResult{
 				RuleID:      "MCP-CONF-OAUTH-ORIGIN",
 				CWE:         "CWE-918",
@@ -131,6 +144,7 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 		}
 		if !isLoopbackHost(pu.Hostname()) {
 			if ssrfV := mcp2026.AuditCIMDURL(prmURL); len(ssrfV) > 0 {
+				prmBlocked = true
 				rep.add(CheckResult{
 					RuleID:      "MCP-CONF-OAUTH-SSRF",
 					CWE:         "CWE-918",
@@ -142,6 +156,9 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 				})
 			}
 		}
+	}
+	if prmBlocked {
+		return rep, nil
 	}
 
 	var authServers []string
@@ -200,6 +217,33 @@ func RunOAuth(ctx context.Context, targetURL string, opts HTTPOptions) (*Report,
 	}
 
 	asBase := strings.TrimRight(authServers[0], "/")
+	asu, asErr := url.Parse(asBase)
+	if asErr != nil || (asu.Scheme != "http" && asu.Scheme != "https") || asu.Host == "" {
+		rep.add(CheckResult{
+			RuleID:      "MCP-CONF-OAUTH-SSRF",
+			CWE:         "CWE-918",
+			Severity:    "CRITICAL",
+			Title:       "Invalid Authorization Server URL",
+			Status:      StatusFail,
+			Detail:      fmt.Sprintf("refusing to fetch malformed authorization_servers[0] %q", asBase),
+			Remediation: "Advertise a valid public HTTPS issuer URL in authorization_servers[].",
+		})
+		return rep, nil
+	}
+	if !isLoopbackHost(u.Hostname()) || !isLoopbackHost(asu.Hostname()) {
+		if ssrfV := mcp2026.AuditCIMDURL(asBase); len(ssrfV) > 0 {
+			rep.add(CheckResult{
+				RuleID:      "MCP-CONF-OAUTH-SSRF",
+				CWE:         "CWE-918",
+				Severity:    "CRITICAL",
+				Title:       "SSRF/Scheme Violation in Authorization Server URL",
+				Status:      StatusFail,
+				Detail:      ssrfV[0].Detail,
+				Remediation: "Use public HTTPS URLs for OAuth 2.1 authorization_servers[].",
+			})
+			return rep, nil
+		}
+	}
 	var asMeta struct {
 		Issuer                            string   `json:"issuer"`
 		CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`

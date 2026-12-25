@@ -69,6 +69,20 @@ func ParseCodexTOML(src string) map[string]CodexServerEntry {
 			for k, v := range parseTOMLInlineTable(rawVal) {
 				e.Headers[k] = v
 			}
+		default:
+			if strings.HasPrefix(key, "env.") {
+				if sub := unquoteTOML(strings.TrimPrefix(key, "env.")); sub != "" {
+					e.Env[sub] = unquoteTOML(rawVal)
+				}
+			} else if strings.HasPrefix(key, "headers.") {
+				if sub := unquoteTOML(strings.TrimPrefix(key, "headers.")); sub != "" {
+					e.Headers[sub] = unquoteTOML(rawVal)
+				}
+			} else if strings.HasPrefix(key, "http_headers.") {
+				if sub := unquoteTOML(strings.TrimPrefix(key, "http_headers.")); sub != "" {
+					e.Headers[sub] = unquoteTOML(rawVal)
+				}
+			}
 		}
 		out[curName] = e
 	}
@@ -81,7 +95,7 @@ func ParseCodexTOML(src string) map[string]CodexServerEntry {
 		if inMultilineArr {
 			pendingBuf.WriteByte(' ')
 			pendingBuf.WriteString(clean)
-			if strings.Contains(clean, "]") {
+			if hasUnquotedChar(clean, ']') {
 				inMultilineArr = false
 				applyKV(pendingKey, pendingBuf.String())
 				pendingKey = ""
@@ -116,9 +130,12 @@ func ParseCodexTOML(src string) map[string]CodexServerEntry {
 		if eq <= 0 {
 			continue
 		}
-		key := unquoteTOML(strings.TrimSpace(clean[:eq]))
+		key := strings.TrimSpace(clean[:eq])
+		if strings.ContainsAny(key, `"'`) && !strings.ContainsRune(key, '.') {
+			key = unquoteTOML(key)
+		}
 		val := strings.TrimSpace(clean[eq+1:])
-		if strings.HasPrefix(val, "[") && !strings.Contains(val, "]") {
+		if strings.HasPrefix(val, "[") && !hasUnquotedChar(val[1:], ']') {
 			inMultilineArr = true
 			pendingKey = key
 			pendingBuf.Reset()
@@ -130,14 +147,52 @@ func ParseCodexTOML(src string) map[string]CodexServerEntry {
 	return out
 }
 
+func hasUnquotedChar(s string, target byte) bool {
+	var quote byte
+	var esc bool
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote == '"' {
+			if esc {
+				esc = false
+			} else if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				quote = 0
+			}
+			continue
+		}
+		if quote == '\'' {
+			if c == '\'' {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == target {
+			return true
+		}
+	}
+	return false
+}
+
 func splitTOMLPath(p string) []string {
 	var parts []string
 	var cur strings.Builder
 	var quote byte
+	var esc bool
 	for i := 0; i < len(p); i++ {
 		c := p[i]
 		if quote != 0 {
-			if c == quote {
+			if quote == '"' && esc {
+				cur.WriteByte(c)
+				esc = false
+			} else if quote == '"' && c == '\\' {
+				esc = true
+			} else if c == quote {
 				quote = 0
 			} else {
 				cur.WriteByte(c)
@@ -253,6 +308,7 @@ func parseTOMLInlineTable(raw string) map[string]string {
 	}
 	var cur strings.Builder
 	var quote byte
+	var esc bool
 	flush := func(part string) {
 		if eq := strings.IndexByte(part, '='); eq > 0 {
 			k := unquoteTOML(part[:eq])
@@ -265,7 +321,11 @@ func parseTOMLInlineTable(raw string) map[string]string {
 	for i := 0; i < len(inner); i++ {
 		c := inner[i]
 		if quote != 0 {
-			if c == quote {
+			if quote == '"' && esc {
+				esc = false
+			} else if quote == '"' && c == '\\' {
+				esc = true
+			} else if c == quote {
 				quote = 0
 			}
 			cur.WriteByte(c)
