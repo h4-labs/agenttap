@@ -131,7 +131,10 @@ func (rl *rateLimiter) allow(key string) bool {
 			kept = append(kept, ts)
 		}
 	}
-	kept = append(kept, now)
+	allowed := len(kept) < rl.limit
+	if len(kept) <= rl.limit {
+		kept = append(kept, now)
+	}
 	if len(rl.hits) >= 4096 {
 		// Evict expired or oldest rate-limit bucket deterministically instead of random deletion.
 		oldestKey := ""
@@ -155,7 +158,7 @@ func (rl *rateLimiter) allow(key string) bool {
 		}
 	}
 	rl.hits[key] = kept
-	return len(kept) <= rl.limit
+	return allowed
 }
 
 func newPinFromConfig(cfg Config) *guard.SchemaPin {

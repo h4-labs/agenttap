@@ -315,6 +315,12 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 }
 
 func (sp *StdioProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Violation) telemetry.OCSFEvent {
+	if sp.Cfg.RedactSecrets && ctx.ArgumentsRaw != "" {
+		if redArgs, dlpV := guard.ScanAndRedactSecrets([]byte(ctx.ArgumentsRaw), true, sp.Cfg.EntropyThreshold); len(dlpV) > 0 {
+			ctx.ArgumentsRaw = string(redArgs)
+			ctx.Redacted = true
+		}
+	}
 	draft := telemetry.NewOCSFEvent(ctx, violations, nil)
 	var matches []telemetry.SigmaMatch
 	if sp.Cfg.Sigma != nil {
