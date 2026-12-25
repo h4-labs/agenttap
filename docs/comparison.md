@@ -4,7 +4,7 @@
 
 `agenttap` targets the runtime wire boundary and local agent workstation configuration plane without requiring Docker, Kubernetes, external cloud APIs, or an LLM judge in the hot path (`CGO_ENABLED=0`, zero external dependencies in `go.mod`).
 
-| Capability | `agenttap` (`v0.7.0`) | `pipelab-org/pipelock` | `cisco-ai-defense/mcp-scanner` + `skill-scanner` | `snyk/agent-scan` | `docker/mcp-gateway` | `stacklok/toolhive` |
+| Capability | `agenttap` | `pipelab-org/pipelock` | `cisco-ai-defense/mcp-scanner` + `skill-scanner` | `snyk/agent-scan` | `docker/mcp-gateway` | `stacklok/toolhive` |
 |---|---|---|---|---|---|---|
 | **Runtime Binary** | Single static Go binary (`CGO_ENABLED=0`), `<10 MB` | Single Go binary + Landlock/seccomp | Python scanners + Go hooks (`defenseclaw`) | Python CLI + cloud API | Docker CLI plugin (requires Docker Engine) | Go CLI + container runtime / K8s |
 | **Zero-Cloud / Zero-LLM Hot Path** | Yes (100% deterministic offline) | Yes (LLM optional/none) | Partial (best `SKILL.md` recall relies on LLM judge) | No (`SNYK_TOKEN` cloud API) | Yes | Yes (Sentry opt-out in Studio UI) |
