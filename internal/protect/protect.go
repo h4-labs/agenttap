@@ -163,6 +163,12 @@ func Apply(opts ProtectOptions) (*ProtectResult, error) {
 		res.WrappedServers = append(res.WrappedServers, name)
 	}
 
+	if len(res.WrappedServers) == 0 {
+		_ = os.Remove(bakPath)
+		res.BackupPath = ""
+		sort.Strings(res.SkippedServers)
+		return res, nil
+	}
 	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return nil, err
@@ -231,7 +237,11 @@ func Restore(configPath string) (string, error) {
 					}
 				}
 				entry["command"] = origCmd
-				entry["args"] = origArgs
+				if len(origArgs) > 0 {
+					entry["args"] = origArgs
+				} else {
+					delete(entry, "args")
+				}
 				serversObj[name] = entry
 				unwrapped++
 			}
@@ -242,7 +252,7 @@ func Restore(configPath string) (string, error) {
 		return "", err
 	}
 	out = append(out, '\n')
-	if err := os.WriteFile(configPath, out, 0600); err != nil {
+	if err := writeFileAtomic(configPath, out, 0600); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("unwrapped %d server(s)", unwrapped), nil
