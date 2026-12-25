@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"strings"
@@ -220,11 +221,47 @@ func ScanAndRedactSecrets(payload []byte, redact bool, entropyThreshold float64)
 	return payload, out
 }
 
-func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map[string]bool, entropyThreshold float64) ([]byte, bool, []mcp2026.Violation, bool) {
+func decodeJSONStream(payload []byte) ([]any, bool) {
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	dec.UseNumber()
-	var root any
-	if err := dec.Decode(&root); err != nil {
+	var docs []any
+	for {
+		var root any
+		if err := dec.Decode(&root); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, false
+		}
+		docs = append(docs, root)
+	}
+	if len(docs) == 0 {
+		return nil, false
+	}
+	return docs, true
+}
+
+func marshalJSONStream(docs []any) ([]byte, error) {
+	if len(docs) == 1 {
+		return json.Marshal(docs[0])
+	}
+	var buf bytes.Buffer
+	for i, d := range docs {
+		b, err := json.Marshal(d)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			buf.WriteByte('\n')
+		}
+		buf.Write(b)
+	}
+	return buf.Bytes(), nil
+}
+
+func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map[string]bool, entropyThreshold float64) ([]byte, bool, []mcp2026.Violation, bool) {
+	docs, ok := decodeJSONStream(payload)
+	if !ok {
 		return nil, false, nil, false
 	}
 	var extra []mcp2026.Violation
@@ -268,12 +305,14 @@ func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map
 			return v
 		}
 	}
-	root = walk("", root)
+	for i := range docs {
+		docs[i] = walk("", docs[i])
+	}
 	if len(extra) == 0 {
 		return nil, false, nil, true
 	}
 	if redact && changed {
-		b, err := json.Marshal(root)
+		b, err := marshalJSONStream(docs)
 		if err == nil {
 			return b, true, extra, true
 		}
@@ -282,10 +321,8 @@ func inspectStructuredJSON(payload []byte, redact bool, matchedVals, seenEnt map
 }
 
 func redactJSONPayload(payload []byte, matchedRuleIDs, seenEnt map[string]bool, entReplacer *strings.Replacer) ([]byte, bool, bool) {
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	dec.UseNumber()
-	var root any
-	if err := dec.Decode(&root); err != nil {
+	docs, ok := decodeJSONStream(payload)
+	if !ok {
 		return nil, false, false
 	}
 	changed := false
@@ -315,11 +352,13 @@ func redactJSONPayload(payload []byte, matchedRuleIDs, seenEnt map[string]bool, 
 			return v
 		}
 	}
-	root = walk("", root)
+	for i := range docs {
+		docs[i] = walk("", docs[i])
+	}
 	if !changed {
 		return payload, false, true
 	}
-	b, err := json.Marshal(root)
+	b, err := marshalJSONStream(docs)
 	if err != nil {
 		return payload, false, false
 	}

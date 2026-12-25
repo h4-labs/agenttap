@@ -78,10 +78,14 @@ func (hp *HTTPProxy) Handler() http.Handler {
 				if lu, err := url.Parse(loc); err == nil {
 					crossOrigin := lu.Host != "" && !strings.EqualFold(lu.Host, hp.Target.Host)
 					downgrade := strings.EqualFold(hp.Target.Scheme, "https") && strings.EqualFold(lu.Scheme, "http")
-					if crossOrigin || downgrade {
+					badScheme := lu.Scheme != "" && !strings.EqualFold(lu.Scheme, "http") && !strings.EqualFold(lu.Scheme, "https")
+					if crossOrigin || downgrade || badScheme {
 						reason := fmt.Sprintf("blocked %d redirect to external host %q", resp.StatusCode, lu.Host)
 						errMsg := "agenttap: cross-origin redirect blocked"
-						if !crossOrigin && downgrade {
+						if badScheme {
+							reason = fmt.Sprintf("blocked %d redirect with unsafe scheme %q", resp.StatusCode, lu.Scheme)
+							errMsg = "agenttap: unsafe redirect scheme blocked"
+						} else if !crossOrigin && downgrade {
 							reason = fmt.Sprintf("blocked %d https->http downgrade redirect to %q", resp.StatusCode, lu.Host)
 							errMsg = "agenttap: https->http downgrade redirect blocked"
 						}
@@ -598,6 +602,10 @@ func validateOrigin(origin string, allowed []string) bool {
 	if err != nil {
 		return false
 	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
 	h := strings.ToLower(u.Hostname())
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
@@ -796,7 +804,8 @@ func (sr *sseInspectReader) flushBufferedEvent() {
 				sr.pending.Write(errObj)
 				sr.pending.WriteString("\n\n")
 			} else {
-				for _, line := range bytes.Split(out, []byte("\n")) {
+				trimmedOut := bytes.TrimRight(out, "\r\n")
+				for _, line := range bytes.Split(trimmedOut, []byte("\n")) {
 					sr.pending.WriteString("data: ")
 					sr.pending.Write(line)
 					sr.pending.WriteByte('\n')
@@ -839,6 +848,8 @@ func (sr *sseInspectReader) flushBufferedEvent() {
 			}
 			sr.pending.WriteByte('\n')
 		}
+	} else {
+		sr.pending.WriteByte('\n')
 	}
 	sr.otherLines = nil
 	sr.dataLines = nil
