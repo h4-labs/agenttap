@@ -12,32 +12,39 @@ import (
 
 // SchemaLockfile stores deterministic SHA-256 digests of MCP tool definitions
 // (name, title, description, inputSchema, annotations) for CI verification and runtime enforcement.
+// Version 2 also embeds optional Metadata so strict schema/annotation guards work on packet #1
+// even before a client issues tools/list (eliminating cold-start fail-open).
 type SchemaLockfile struct {
-	Version         int               `json:"version"`
-	ProtocolVersion string            `json:"protocolVersion,omitempty"`
-	Server          string            `json:"server,omitempty"`
-	GeneratedAt     string            `json:"generatedAt,omitempty"`
-	Tools           map[string]string `json:"tools"`
+	Version         int                `json:"version"`
+	ProtocolVersion string             `json:"protocolVersion,omitempty"`
+	Server          string             `json:"server,omitempty"`
+	GeneratedAt     string             `json:"generatedAt,omitempty"`
+	Tools           map[string]string  `json:"tools"`
+	Metadata        map[string]ToolDef `json:"metadata,omitempty"`
 }
 
-// NewSchemaLockfile builds a lockfile from discovered MCP tool definitions.
+// NewSchemaLockfile builds a v2 lockfile from discovered MCP tool definitions,
+// retaining full metadata alongside SHA-256 digests for cold-start enforcement.
 func NewSchemaLockfile(server, protocolVersion string, tools []ToolDef) *SchemaLockfile {
 	pins := make(map[string]string, len(tools))
+	meta := make(map[string]ToolDef, len(tools))
 	for _, t := range tools {
 		if t.Name != "" {
 			pins[t.Name] = CanonicalHash(t)
+			meta[t.Name] = t
 		}
 	}
 	return &SchemaLockfile{
-		Version:         1,
+		Version:         2,
 		ProtocolVersion: protocolVersion,
 		Server:          server,
 		GeneratedAt:     time.Now().UTC().Format(time.RFC3339),
 		Tools:           pins,
+		Metadata:        meta,
 	}
 }
 
-// LoadLockfile reads and validates a JSON schema lockfile from disk.
+// LoadLockfile reads and validates a v1 or v2 JSON schema lockfile from disk.
 func LoadLockfile(path string) (*SchemaLockfile, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -47,11 +54,17 @@ func LoadLockfile(path string) (*SchemaLockfile, error) {
 	if err := json.Unmarshal(b, &lf); err != nil {
 		return nil, fmt.Errorf("parse lockfile %q: %w", path, err)
 	}
-	if lf.Version != 1 {
-		return nil, fmt.Errorf("unsupported lockfile version %d (expected 1)", lf.Version)
+	if lf.Version != 1 && lf.Version != 2 {
+		return nil, fmt.Errorf("unsupported lockfile version %d (expected 1 or 2)", lf.Version)
 	}
 	if lf.Tools == nil {
 		lf.Tools = make(map[string]string)
+	}
+	// Reject any v2 metadata entry whose canonical digest disagrees with its pinned hash.
+	for name, td := range lf.Metadata {
+		if pin, ok := lf.Tools[name]; !ok || CanonicalHash(td) != pin {
+			return nil, fmt.Errorf("lockfile metadata digest mismatch for tool %q", name)
+		}
 	}
 	return &lf, nil
 }

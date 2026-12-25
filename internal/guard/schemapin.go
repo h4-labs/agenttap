@@ -102,6 +102,33 @@ func (sp *SchemaPin) SeedStrict(pins map[string]string) {
 	}
 }
 
+// SeedMetadata pre-populates ToolMeta from a verified v2 lockfile so strict-schema,
+// read-only, destructive, and SQL guards enforce from the first tools/call before tools/list.
+// Entries whose CanonicalHash does not match the pinned hash are skipped.
+func (sp *SchemaPin) SeedMetadata(defs map[string]ToolDef) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	for name, t := range defs {
+		if name == "" {
+			continue
+		}
+		digest := CanonicalHash(t)
+		if pin, ok := sp.hashes[name]; !ok || pin != digest {
+			continue
+		}
+		var ann ToolAnnotations
+		if len(t.Annotations) > 0 {
+			_ = json.Unmarshal(t.Annotations, &ann)
+		}
+		sp.meta[name] = ToolMeta{
+			Def:               t,
+			Digest:            digest,
+			SchemaFingerprint: SchemaJCSFingerprint(t.InputSchema),
+			Annotations:       ann,
+		}
+	}
+}
+
 // Snapshot returns a copy of all pinned SHA-256 digests.
 func (sp *SchemaPin) Snapshot() map[string]string {
 	sp.mu.Lock()

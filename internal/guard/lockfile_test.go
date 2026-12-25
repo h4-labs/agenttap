@@ -23,7 +23,7 @@ func TestSchemaLockfile_SaveLoadAndVerify(t *testing.T) {
 	}
 
 	lf := NewSchemaLockfile("mock-mcp-server", "2026-07-28", tools)
-	if lf.Version != 1 || len(lf.Tools) != 2 {
+	if lf.Version != 2 || len(lf.Tools) != 2 {
 		t.Fatalf("unexpected lockfile: %+v", lf)
 	}
 

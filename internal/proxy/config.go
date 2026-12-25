@@ -48,6 +48,7 @@ type Config struct {
 	Sigma                *telemetry.SigmaEngine
 	OCSF                 *telemetry.OCSFWriter
 	LockfilePins         map[string]string
+	LockfileMetadata     map[string]guard.ToolDef
 	StrictLock           bool
 	OnEvent              func(telemetry.OCSFEvent)
 }
@@ -164,6 +165,9 @@ func newPinFromConfig(cfg Config) *guard.SchemaPin {
 			pin.SeedStrict(cfg.LockfilePins)
 		} else {
 			pin.Seed(cfg.LockfilePins)
+		}
+		if len(cfg.LockfileMetadata) > 0 {
+			pin.SeedMetadata(cfg.LockfileMetadata)
 		}
 	}
 	return pin

@@ -933,6 +933,7 @@ func buildProxyConfigFromFlags(pf proxyFlags) (proxy.Config, func(), error) {
 			return cfg, func() {}, fmt.Errorf("load lockfile: %w", err)
 		}
 		cfg.LockfilePins = lf.Tools
+		cfg.LockfileMetadata = lf.Metadata
 		cfg.StrictLock = true
 	}
 
