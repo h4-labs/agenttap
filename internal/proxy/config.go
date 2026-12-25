@@ -132,11 +132,25 @@ func (rl *rateLimiter) allow(key string) bool {
 	}
 	kept = append(kept, now)
 	if len(rl.hits) >= 4096 {
-		for k := range rl.hits {
-			delete(rl.hits, k)
-			if len(rl.hits) < 3584 {
-				break
+		// Evict expired or oldest rate-limit bucket deterministically instead of random deletion.
+		oldestKey := ""
+		var oldestTS int64 = 1<<62 - 1
+		for k, s := range rl.hits {
+			var last int64
+			if len(s) > 0 {
+				last = s[len(s)-1]
 			}
+			if last < cutoff {
+				delete(rl.hits, k)
+				continue
+			}
+			if oldestKey == "" || last < oldestTS {
+				oldestKey = k
+				oldestTS = last
+			}
+		}
+		if len(rl.hits) >= 4096 && oldestKey != "" {
+			delete(rl.hits, oldestKey)
 		}
 	}
 	rl.hits[key] = kept

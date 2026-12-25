@@ -3,10 +3,14 @@ package proxy
 import (
 	"bytes"
 	"compress/gzip"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/h4-labs/agenttap/internal/jsonrpc"
 )
 
 func TestHTTPProxy_GzipAndEscapedToolsKeyCannotBypassSchemaPin(t *testing.T) {
@@ -80,5 +84,48 @@ func TestHTTPProxy_PlainTextSSEAppliesDLP(t *testing.T) {
 	hp.Handler().ServeHTTP(rec, req)
 	if strings.Contains(rec.Body.String(), "AKIA"+"Z9X8C7V6B5N4M3L2") {
 		t.Fatalf("plain-text SSE leaked raw AWS key: %s", rec.Body.String())
+	}
+}
+
+func TestStdioProxy_BatchBlockReturnsAllIDsAndCapsTranslatedIDs(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Enforce = true
+	cfg.MaxBatchSize = 2
+	sp := NewStdioProxy(cfg)
+
+	batch := `[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","id":2,"method":"ping"},{"jsonrpc":"2.0","id":"req-3","method":"ping"}]`
+	_, blocked, ids := sp.inspectClientFrame([]byte(batch), jsonrpc.FramingNDJSON)
+	if !blocked {
+		t.Fatal("expected oversized batch to be blocked")
+	}
+	if len(ids) != 3 {
+		t.Fatalf("expected all 3 JSON-RPC IDs returned on blocked batch, got %d (%v)", len(ids), ids)
+	}
+	gotIDs := make([]string, len(ids))
+	for i, raw := range ids {
+		gotIDs[i] = string(bytes.TrimSpace(raw))
+	}
+	if gotIDs[0] != "1" || gotIDs[1] != "2" || gotIDs[2] != `"req-3"` {
+		t.Fatalf("unexpected blocked IDs: %v", gotIDs)
+	}
+
+	// Verify translatedIDs stays bounded at 4096 with FIFO eviction.
+	for i := 0; i < 4200; i++ {
+		sp.recordTranslatedID(fmt.Sprintf("id-%d", i), "2025-03-26")
+	}
+	if len(sp.translatedIDs) > 4096 {
+		t.Fatalf("translatedIDs exceeded cap: %d", len(sp.translatedIDs))
+	}
+	if sp.popTranslatedID("id-0") != "" {
+		t.Fatal("expected oldest translated ID id-0 to be evicted")
+	}
+	if sp.popTranslatedID("id-4199") != "2025-03-26" {
+		t.Fatal("expected newest translated ID id-4199 to remain")
+	}
+
+	// Verify nested error encoding preserves raw ID types.
+	var v any
+	if err := json.Unmarshal(ids[2], &v); err != nil || v != "req-3" {
+		t.Fatalf("expected valid JSON string ID req-3, got %s (err=%v)", string(ids[2]), err)
 	}
 }

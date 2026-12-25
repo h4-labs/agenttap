@@ -18,12 +18,43 @@ import (
 // StdioProxy transparently wraps a local stdio MCP server (such as @modelcontextprotocol/server-filesystem
 // or `velociraptor mcp`), inspecting bidirectional JSON-RPC 2.0 frames and emitting OCSF JSONL telemetry.
 type StdioProxy struct {
-	Cfg           Config
-	Pin           *guard.SchemaPin
-	Taint         *guard.TaintTracker
-	RL            *rateLimiter
-	mu            sync.Mutex
-	translatedIDs map[string]string
+	Cfg             Config
+	Pin             *guard.SchemaPin
+	Taint           *guard.TaintTracker
+	RL              *rateLimiter
+	mu              sync.Mutex
+	translatedIDs   map[string]string
+	translatedOrder []string
+}
+
+func (sp *StdioProxy) recordTranslatedID(id, from string) {
+	if id == "" || from == "" {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if _, exists := sp.translatedIDs[id]; !exists {
+		if len(sp.translatedIDs) >= 4096 && len(sp.translatedOrder) > 0 {
+			oldest := sp.translatedOrder[0]
+			sp.translatedOrder = sp.translatedOrder[1:]
+			delete(sp.translatedIDs, oldest)
+		}
+		sp.translatedOrder = append(sp.translatedOrder, id)
+	}
+	sp.translatedIDs[id] = from
+}
+
+func (sp *StdioProxy) popTranslatedID(id string) string {
+	if id == "" {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	tf := sp.translatedIDs[id]
+	if tf != "" {
+		delete(sp.translatedIDs, id)
+	}
+	return tf
 }
 
 func NewStdioProxy(cfg Config) *StdioProxy {
@@ -79,9 +110,12 @@ func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, cl
 				}
 				return
 			}
-			out, blocked, idRaw := sp.inspectClientFrame(raw, fr)
+			out, blocked, blockedIDs := sp.inspectClientFrame(raw, fr)
 			if blocked {
-				if len(idRaw) > 0 {
+				for _, idRaw := range blockedIDs {
+					if len(idRaw) == 0 {
+						continue
+					}
 					errObj, _ := json.Marshal(map[string]any{
 						"jsonrpc": "2.0",
 						"id":      json.RawMessage(idRaw),
@@ -106,9 +140,12 @@ func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, cl
 			if rerr != nil {
 				return
 			}
-			out, blocked, idRaw := sp.inspectServerFrame(raw, fr)
+			out, blocked, blockedIDs := sp.inspectServerFrame(raw, fr)
 			if blocked {
-				if len(idRaw) > 0 {
+				for _, idRaw := range blockedIDs {
+					if len(idRaw) == 0 {
+						continue
+					}
 					errObj, _ := json.Marshal(map[string]any{
 						"jsonrpc": "2.0",
 						"id":      json.RawMessage(idRaw),
@@ -128,7 +165,7 @@ func (sp *StdioProxy) Run(ctx context.Context, cmdName string, args []string, cl
 	return cmd.Wait()
 }
 
-func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte, bool, json.RawMessage) {
+func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte, bool, []json.RawMessage) {
 	ctx := telemetry.OCSFMCPContext{
 		EventType: "mcp.stdio_request",
 		Transport: "stdio",
@@ -138,24 +175,31 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		Bytes:     len(raw),
 	}
 	var violations []mcp2026.Violation
-	var idRaw json.RawMessage
+	var blockedIDs []json.RawMessage
 
 	if sp.Cfg.BridgeMode != "" && sp.Cfg.BridgeMode != mcp2026.BridgeOff {
 		tr := mcp2026.TranslateRequest(raw, "", sp.Cfg.BridgeMode)
 		raw = tr.Body
 		if tr.TranslatedFrom != "" {
 			if msgTmp, err := jsonrpc.ParseMessage(raw, fr); err == nil && msgTmp.IDString() != "" {
-				sp.mu.Lock()
-				sp.translatedIDs[msgTmp.IDString()] = tr.TranslatedFrom
-				sp.mu.Unlock()
+				sp.recordTranslatedID(msgTmp.IDString(), tr.TranslatedFrom)
 			}
 		}
 	}
 
-	if msgs, _, err := jsonrpc.ParseBatchOrMessage(raw, fr); err == nil {
+	if msgs, isBatch, err := jsonrpc.ParseBatchOrMessage(raw, fr); err == nil {
+		maxBatch := sp.Cfg.effectiveMaxBatchSize()
+		if isBatch && maxBatch > 0 && len(msgs) > maxBatch {
+			violations = append(violations, mcp2026.Violation{
+				RuleID:   "MCP-DOS-BATCH-001",
+				Severity: "HIGH",
+				Title:    "JSON-RPC Batch Exceeded MaxBatchSize",
+				Detail:   "stdio client batch exceeded configured MaxBatchSize limit",
+			})
+		}
 		for _, msg := range msgs {
-			if len(idRaw) == 0 {
-				idRaw = msg.ID
+			if len(msg.ID) > 0 && string(msg.ID) != "null" {
+				blockedIDs = append(blockedIDs, msg.ID)
 			}
 			if ctx.RequestID == "" {
 				ctx.RequestID = msg.IDString()
@@ -196,12 +240,12 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 	}
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
-		return nil, true, idRaw
+		return nil, true, blockedIDs
 	}
-	return raw, false, idRaw
+	return raw, false, blockedIDs
 }
 
-func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte, bool, json.RawMessage) {
+func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte, bool, []json.RawMessage) {
 	ctx := telemetry.OCSFMCPContext{
 		EventType: "mcp.tool_response",
 		Transport: "stdio",
@@ -211,7 +255,7 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		Bytes:     len(raw),
 	}
 	var violations []mcp2026.Violation
-	var idRaw json.RawMessage
+	var blockedIDs []json.RawMessage
 	translatedFrom := ""
 
 	if msgs, _, err := jsonrpc.ParseBatchOrMessage(raw, fr); err != nil {
@@ -223,19 +267,15 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		})
 	} else {
 		for _, msg := range msgs {
-			if len(idRaw) == 0 {
-				idRaw = msg.ID
+			if len(msg.ID) > 0 && string(msg.ID) != "null" {
+				blockedIDs = append(blockedIDs, msg.ID)
 			}
+			msgID := msg.IDString()
 			if ctx.RequestID == "" {
-				ctx.RequestID = msg.IDString()
+				ctx.RequestID = msgID
 			}
-			if ctx.RequestID != "" {
-				sp.mu.Lock()
-				if tf := sp.translatedIDs[ctx.RequestID]; tf != "" {
-					translatedFrom = tf
-					delete(sp.translatedIDs, ctx.RequestID)
-				}
-				sp.mu.Unlock()
+			if tf := sp.popTranslatedID(msgID); tf != "" && translatedFrom == "" {
+				translatedFrom = tf
 			}
 			if msg.IsRequest() {
 				ctx.Method = msg.Method
@@ -269,9 +309,9 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
-		return nil, true, idRaw
+		return nil, true, blockedIDs
 	}
-	return raw, false, idRaw
+	return raw, false, blockedIDs
 }
 
 func (sp *StdioProxy) emit(ctx telemetry.OCSFMCPContext, violations []mcp2026.Violation) telemetry.OCSFEvent {

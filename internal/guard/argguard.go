@@ -226,7 +226,25 @@ func validateArgsAgainstSchema(toolName string, args map[string]any, rawSchema j
 	if err := dec.Decode(&schema); err != nil {
 		return nil
 	}
+	return validateSchemaObject(toolName, "", args, schema, 0)
+}
+
+func validateSchemaObject(toolName, prefix string, args map[string]any, schema map[string]any, depth int) []mcp2026.Violation {
+	if depth > 16 {
+		return []mcp2026.Violation{{
+			RuleID:   "MCP-ARG-SCHEMA-001",
+			Severity: "HIGH",
+			Title:    "Excessively Nested Tool Argument Object",
+			Detail:   fmt.Sprintf("tool %q argument %q exceeded max schema validation depth (16)", toolName, prefix),
+		}}
+	}
 	var out []mcp2026.Violation
+	qual := func(k string) string {
+		if prefix == "" {
+			return k
+		}
+		return prefix + "." + k
+	}
 
 	// Check required properties.
 	if reqRaw, ok := schema["required"].([]any); ok {
@@ -237,7 +255,7 @@ func validateArgsAgainstSchema(toolName string, args map[string]any, rawSchema j
 						RuleID:   "MCP-ARG-SCHEMA-001",
 						Severity: "HIGH",
 						Title:    "Missing Required Tool Argument",
-						Detail:   fmt.Sprintf("tool %q missing required argument %q", toolName, reqKey),
+						Detail:   fmt.Sprintf("tool %q missing required argument %q", toolName, qual(reqKey)),
 					})
 				}
 			}
@@ -246,10 +264,6 @@ func validateArgsAgainstSchema(toolName string, args map[string]any, rawSchema j
 
 	props, _ := schema["properties"].(map[string]any)
 	strictAdditional := false
-	if ap, ok := schema["additionalProperties"].(bool); ok && !ap {
-		strictAdditional = true
-	}
-	// In StrictSchema mode, if schema defines "properties", deny undeclared arguments unless schema explicitly sets additionalProperties: true.
 	if explicitAP, hasAP := schema["additionalProperties"].(bool); !hasAP && len(props) > 0 {
 		strictAdditional = true
 	} else if hasAP && !explicitAP {
@@ -264,7 +278,7 @@ func validateArgsAgainstSchema(toolName string, args map[string]any, rawSchema j
 					RuleID:   "MCP-ARG-SCHEMA-001",
 					Severity: "CRITICAL",
 					Title:    "Undeclared Tool Argument Rejected (Strict Schema)",
-					Detail:   fmt.Sprintf("tool %q received undeclared argument %q not in inputSchema.properties", toolName, argKey),
+					Detail:   fmt.Sprintf("tool %q received undeclared argument %q not in inputSchema.properties", toolName, qual(argKey)),
 				})
 			}
 			continue
@@ -278,8 +292,30 @@ func validateArgsAgainstSchema(toolName string, args map[string]any, rawSchema j
 				RuleID:   "MCP-ARG-SCHEMA-001",
 				Severity: "HIGH",
 				Title:    "Tool Argument Type or Enum Mismatch",
-				Detail:   fmt.Sprintf("tool %q argument %q: %s", toolName, argKey, errMsg),
+				Detail:   fmt.Sprintf("tool %q argument %q: %s", toolName, qual(argKey), errMsg),
 			})
+			continue
+		}
+		if subMap, ok := argVal.(map[string]any); ok {
+			out = append(out, validateSchemaObject(toolName, qual(argKey), subMap, propSchema, depth+1)...)
+		} else if subArr, ok := argVal.([]any); ok {
+			if itemSchema, ok := propSchema["items"].(map[string]any); ok {
+				for idx, elem := range subArr {
+					elemPath := fmt.Sprintf("%s[%d]", qual(argKey), idx)
+					if errMsg := checkJSONTypeAndEnum(elem, itemSchema); errMsg != "" {
+						out = append(out, mcp2026.Violation{
+							RuleID:   "MCP-ARG-SCHEMA-001",
+							Severity: "HIGH",
+							Title:    "Tool Array Element Type or Enum Mismatch",
+							Detail:   fmt.Sprintf("tool %q argument %q: %s", toolName, elemPath, errMsg),
+						})
+						continue
+					}
+					if em, ok := elem.(map[string]any); ok {
+						out = append(out, validateSchemaObject(toolName, elemPath, em, itemSchema, depth+1)...)
+					}
+				}
+			}
 		}
 	}
 	return out

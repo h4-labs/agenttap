@@ -78,3 +78,53 @@ func FuzzReadOnlySQL(f *testing.F) {
 		_, _ = CheckReadOnlySQL(query)
 	})
 }
+
+func TestInspectToolArguments_NestedObjectsAndArrayItems(t *testing.T) {
+	opts := ToolPolicyOptions{StrictSchema: true}
+	meta := &ToolMeta{
+		Def: ToolDef{
+			Name: "deploy",
+			InputSchema: json.RawMessage(`{
+				"type":"object",
+				"required":["cfg"],
+				"properties":{
+					"cfg":{
+						"type":"object",
+						"required":["env"],
+						"properties":{
+							"env":{"type":"string","enum":["dev","prod"]},
+							"targets":{"type":"array","items":{"type":"object","required":["host"],"properties":{"host":{"type":"string"}},"additionalProperties":false}}
+						},
+						"additionalProperties":false
+					}
+				}
+			}`),
+		},
+	}
+
+	okParams := json.RawMessage(`{"name":"deploy","arguments":{"cfg":{"env":"dev","targets":[{"host":"a.internal"}]}}}`)
+	if vs, _ := InspectToolArguments("deploy", okParams, meta, opts); len(vs) != 0 {
+		t.Fatalf("expected clean nested call to pass, got %+v", vs)
+	}
+
+	badNested := json.RawMessage(`{"name":"deploy","arguments":{"cfg":{"env":"staging","extra":1,"targets":[{"host":"a.internal","shell":"sh"}]}}}`)
+	vs, _ := InspectToolArguments("deploy", badNested, meta, opts)
+	if len(vs) < 3 {
+		t.Fatalf("expected at least 3 nested schema violations (enum, extra, array item extra), got %+v", vs)
+	}
+
+	// Depth > 16 must terminate cleanly with a schema violation.
+	var deep any = map[string]any{"v": 1}
+	var deepSchema any = map[string]any{"type": "object"}
+	for i := 0; i < 20; i++ {
+		deep = map[string]any{"next": deep}
+		deepSchema = map[string]any{"type": "object", "properties": map[string]any{"next": deepSchema}}
+	}
+	rawDeepSchema, _ := json.Marshal(deepSchema)
+	deepMeta := &ToolMeta{Def: ToolDef{Name: "deep", InputSchema: rawDeepSchema}}
+	rawDeepParams, _ := json.Marshal(map[string]any{"name": "deep", "arguments": deep})
+	vsDeep, _ := InspectToolArguments("deep", rawDeepParams, deepMeta, opts)
+	if len(vsDeep) == 0 {
+		t.Fatal("expected max schema depth violation for 20-level nested object")
+	}
+}
