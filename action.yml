@@ -49,7 +49,7 @@ inputs:
   go-version:
     description: Go toolchain version used when building agenttap from source fallback.
     required: false
-    default: "1.24"
+    default: "1.26"
 
 outputs:
   output-file:

@@ -117,5 +117,9 @@ func VerifyOCSFChain(r io.Reader, hmacKey []byte) (ChainReport, error) {
 			return rep, err
 		}
 	}
+	if rep.TotalEvents == 0 {
+		rep.Valid = false
+		rep.Failures = append(rep.Failures, "empty OCSF log: zero events verified")
+	}
 	return rep, nil
 }

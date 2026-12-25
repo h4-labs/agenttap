@@ -453,11 +453,25 @@ func runProxy(args []string) int {
 		Addr:              *listen,
 		Handler:           hp.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- srv.ListenAndServe()
+	}()
 	fmt.Fprintf(os.Stderr, "agenttap proxy listening on http://%s -> %s (enforce=%t, bridge=%s)\n", *listen, *target, cfg.Enforce, pf.bridgeProtocol)
-	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		fmt.Fprintf(os.Stderr, "agenttap proxy: %v\n", err)
-		return 1
+	select {
+	case err := <-errCh:
+		if err != nil && err != http.ErrServerClosed {
+			fmt.Fprintf(os.Stderr, "agenttap proxy: %v\n", err)
+			return 1
+		}
+	case <-sigCtx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
 	}
 	return 0
 }
