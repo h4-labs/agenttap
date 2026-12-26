@@ -19,6 +19,8 @@ type Policy struct {
 	StrictSchema         *bool    `json:"strict_schema,omitempty"`
 	BlockCLIFlags        *bool    `json:"block_cli_flags,omitempty"`
 	EnforceReadOnlySQL   *bool    `json:"enforce_readonly_sql,omitempty"`
+	BlockSSRF            *bool    `json:"block_ssrf,omitempty"`
+	AllowSSRFHosts       []string `json:"allow_ssrf_hosts,omitempty"`
 	ReadOnlyOnly         bool     `json:"read_only_only,omitempty"`
 	DenyDestructive      bool     `json:"deny_destructive,omitempty"`
 	TaintGuard           *bool    `json:"taint_guard,omitempty"`
@@ -86,6 +88,7 @@ var yamlListKeys = map[string]bool{
 	"allowed_hosts":           true,
 	"allowed_origins":         true,
 	"allow_elicitation_hosts": true,
+	"allow_ssrf_hosts":        true,
 }
 
 func parseStrictBool(key, v string, lineNo int) (bool, error) {
@@ -130,6 +133,8 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 			p.AllowedOrigins = append(p.AllowedOrigins, val)
 		case "allow_elicitation_hosts":
 			p.AllowElicitationHost = append(p.AllowElicitationHost, val)
+		case "allow_ssrf_hosts":
+			p.AllowSSRFHosts = append(p.AllowSSRFHosts, val)
 		}
 		return nil
 	}
@@ -195,6 +200,12 @@ func parseSimpleYAMLPolicy(src string) (*Policy, error) {
 				return nil, err
 			}
 			p.EnforceReadOnlySQL = &b
+		case "block_ssrf":
+			b, err := parseStrictBool(k, vClean, lineNo)
+			if err != nil {
+				return nil, err
+			}
+			p.BlockSSRF = &b
 		case "read_only_only":
 			b, err := parseStrictBool(k, vClean, lineNo)
 			if err != nil {

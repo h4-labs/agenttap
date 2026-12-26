@@ -550,6 +550,13 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 		body = redacted
 	}
 
+	sanitized, uniV := guard.ScanAndSanitizeInvisibleUnicode(body, hp.Cfg.RedactSecrets)
+	violations = append(violations, uniV...)
+	if len(uniV) > 0 && hp.Cfg.RedactSecrets {
+		ctx.Redacted = true
+		body = sanitized
+	}
+
 	ev := hp.emit(ctx, violations)
 	if hp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, "agenttap: server payload blocked by MCP security policy"

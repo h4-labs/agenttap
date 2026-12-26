@@ -162,6 +162,65 @@ func isNonPublicOrReserved(ip netip.Addr) bool {
 	return false
 }
 
+func isPrivateOrMetadataIP(ip netip.Addr) bool {
+	ip = ip.WithZone("").Unmap()
+	if !ip.IsValid() {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	return prefixCGNAT.Contains(ip) || prefixSiteLocal6.Contains(ip) ||
+		prefixNAT64Well.Contains(ip) || prefixNAT64Local.Contains(ip) ||
+		prefixV4Compat6.Contains(ip) || prefixV4Trans6.Contains(ip) ||
+		prefix6to4.Contains(ip) || prefixTeredo.Contains(ip)
+}
+
+// CheckSSRFURL checks a runtime URL argument for dangerous schemes or
+// loopback, private, link-local, or cloud metadata IP/hostname targets.
+// Documentation IP ranges (RFC 5737) are permitted to avoid false positives
+// on benign fixtures.
+func CheckSSRFURL(rawURL string, allowedHosts []string) (string, bool) {
+	trimmed := strings.TrimSpace(rawURL)
+	if !strings.Contains(trimmed, "://") {
+		return "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "file", "gopher", "dict", "ftp", "ldap", "ldaps", "php", "jar", "netdoc", "expect":
+		return fmt.Sprintf("dangerous URL scheme %q blocked", scheme), true
+	case "http", "https":
+	default:
+		return "", false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", false
+	}
+	for _, entry := range allowedHosts {
+		e := strings.ToLower(strings.TrimSpace(entry))
+		if e == "" {
+			continue
+		}
+		if e == "*" || host == e || (strings.HasPrefix(e, ".") && strings.HasSuffix(host, e)) {
+			return "", false
+		}
+	}
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		host == "metadata.google.internal" || host == "metadata.goog" || host == "metadata.azure.internal" {
+		return fmt.Sprintf("loopback or cloud metadata host %q blocked", host), true
+	}
+	if ip, ok := parseAnyIP(host); ok && isPrivateOrMetadataIP(ip) {
+		return fmt.Sprintf("non-public or metadata IP %s (%q) blocked", ip.String(), host), true
+	}
+	return "", false
+}
+
 // parseAnyIP parses standard IPv4/IPv6 as well as single-integer (decimal/hex/octal)
 // and 2/3/4-part inet_aton shorthand/alternate-base IPv4 literals commonly used to bypass naive SSRF filters.
 func parseAnyIP(host string) (netip.Addr, bool) {

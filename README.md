@@ -20,26 +20,28 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agenttap
 
 # Go
-go install github.com/h4-labs/agenttap/cmd/agenttap@v0.8.0
+go install github.com/h4-labs/agenttap/cmd/agenttap@v0.9.0
 
-# Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, OpenClaw configs & SKILL.md
+# Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, Copilot CLI, Zed, Cline, Roo Code, OpenClaw configs & SKILL.md
 agenttap --format html --out agenttap-report.html
 
-# Watch 5 live MCP attacks blocked offline with measured latencies
+# Watch 7 live MCP attacks blocked/sanitized offline with measured latencies
 agenttap demo
 ```
 
 ```text
-agenttap 0.8.0 — offline security simulation (zero network, zero cloud)
+agenttap 0.9.0 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
-CVE-2025-68144    git_diff --output=/tmp/pwned flag injection           BLOCKED    MCP-ARG-FLAG-001  132 us
-CVE-2026-126199   Postgres E'\''; DROP TABLE users readOnly bypass      BLOCKED    MCP-ARG-SQL-001   24 us
-MCP-RUGPULL       Batched JSON-RPC [...] schema/description rug-pull    BLOCKED    MCP-RUGPULL-001   27 us
-MCP-TAINT-001     openWorld -> destructive flow with rotated session    BLOCKED    MCP-TAINT-001     36 us
-DLP-PEM-001       Multiline PEM private key in tool response            REDACTED   DLP-PEM-001       63 us
-OCSF-CHAIN        SHA-256 + HMAC-SHA256 record_integrity seal           VERIFIED   ocsf#1724         170 us
+CVE-2025-68144    git_diff --output=/tmp/pwned flag injection           BLOCKED    MCP-ARG-FLAG-001  115 us
+CVE-2026-126199   Postgres E'\''; DROP TABLE users readOnly bypass      BLOCKED    MCP-ARG-SQL-001   12 us
+MCP-RUGPULL       Batched JSON-RPC [...] schema/description rug-pull    BLOCKED    MCP-RUGPULL-001   17 us
+MCP-TAINT-001     openWorld -> destructive flow with rotated session    BLOCKED    MCP-TAINT-001     28 us
+MCP-ARG-SSRF-001  fetch_url cloud IMDS 169.254.169.254 SSRF attempt     BLOCKED    MCP-ARG-SSRF-001  9 us
+MCP-RESP-UNI-001  Hidden Unicode Tag prompt in tool response            SANITIZED  MCP-RESP-UNI-001  7 us
+DLP-PEM-001       Multiline PEM private key in tool response            REDACTED   DLP-PEM-001       39 us
+OCSF-CHAIN        SHA-256 + HMAC-SHA256 record_integrity seal           VERIFIED   ocsf#1724         173 us
 ```
 
 ---
@@ -67,14 +69,14 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
 
 **Enforced inline (sub-millisecond):**
 - **Schema Pinning & Rug-Pull Detection:** Rejects mutated tool descriptions, undeclared argument properties, and JSON-RPC batch `[...]` drift.
-- **Semantic Argument Guards:** Blocks dash-prefixed CLI flag injection (`--output=...`), bypasses against `readOnlyHint: true` SQL tools (Postgres `E'...'`/`$tag$`, MySQL `/*!...*/`, `pg_read_file`, `load_extension`), and `Roots` workspace/symlink/tilde escapes.
+- **Semantic Argument Guards:** Blocks dash-prefixed CLI flag injection (`--output=...`), bypasses against `readOnlyHint: true` SQL tools (Postgres `E'...'`/`$tag$`, MySQL `/*!...*/`, `pg_read_file`, `load_extension`), SSRF/cloud-metadata URLs and dangerous schemes (`file://`, `gopher://`, `dict://`, hex/decimal/IPv6-mapped IP literals via `MCP-ARG-SSRF-001`), and `Roots` workspace/symlink/tilde escapes.
 - **Cross-Server Toxic-Flow Taint:** Tracks untrusted `openWorldHint` ingress across session header rotation and blocks downstream destructive sinks (`MCP-TAINT-001`).
-- **Wire DLP & Protocol Security:** Redacts multiline PEM keys and JSON secrets; checks `Host`/`Origin` (anti-DNS-rebinding), SEP-2243 header parity, HS256/RS256/ES256 JWTs, CIMD SSRF (`169.254.169.254` / hex / IPv6), and bounded SSE/body sizes.
-- **OCSF 1.3 + Embedded Sigma v2:** Writes SHA-256/HMAC hash-chained OCSF JSONL logs (`agenttap replay` & `agenttap verify-chain`).
+- **Wire DLP, Unicode Sanitizer & Protocol Security:** Redacts multiline PEM keys and JSON secrets; detects and strips hidden Unicode Tag blocks (`U+E0000..U+E007F`, including JSON UTF-16 surrogate pairs) and Bidi override/isolate controls (`MCP-RESP-UNI-001`) with a zero-alloc ASCII fast path; checks `Host`/`Origin` (anti-DNS-rebinding), SEP-2243 header parity, HS256/RS256/ES256 JWTs, CIMD SSRF (`169.254.169.254` / hex / IPv6), and bounded SSE/body sizes.
+- **OCSF 1.3 + Embedded Sigma v2:** Writes SHA-256/HMAC hash-chained OCSF JSONL logs (`agenttap replay` & `agenttap verify-chain`, 21 embedded Sigma rules).
 
 ### 3. Gate CI/CD & Pre-Commit
 ```yaml
-- uses: h4-labs/agenttap@v0.8.0
+- uses: h4-labs/agenttap@v0.9.0
   with:
     mode: scan
     scan-path: "."
@@ -99,7 +101,7 @@ Additional CLI subcommands: `agenttap wrap` (inline `stdio` proxy wrapper), `age
 |---|---|---|
 | Reproducible Synthetic Corpus | 16/16 seeded attack fixtures blocked, 0/50 benign fixture FPs (`make bench-cve`; not a claim of real-world 0% FPR) | [docs/cve-benchmark.md](docs/cve-benchmark.md) |
 | Live Official MCP Registry Audit | Earlier **5,000-server slice**: 94.1% remote, 62.8% without repo, 122 unflagged secret headers — see [`h4-labs/mcp-diff`](https://h4-labs.github.io/mcp-diff/) for the exhaustive **105,422-server 3-point census** (`2026-12-25T06:26Z`, `72.5%` remote, `40.6%` without repo, `222` genuinely unflagged credential headers with `133/355` nested `variables.*.isSecret`; `31/3,025` = `1.02%` OCI pinned; `14` common servers changed `remote_hosts` in 6.3h) | [docs/mcp-registry-audit-2026-12.md](docs/mcp-registry-audit-2026-12.md) |
-| Latency & >10 MB Stdio Stability | `p50=50.9 µs / p95=63 µs / p99=139.7 µs` full `StdioProxy` frame check (`n=1,000`, `i9-12900`) · `209 ns` taint · `2.3 µs` SQL lexer · `3.8 µs` 19-rule Sigma · 10 MB frame no-deadlock | [docs/benchmarks.md](docs/benchmarks.md) · [`internal/proxy/bench_test.go`](internal/proxy/bench_test.go) |
+| Latency & >10 MB Stdio Stability | `p50=50.9 µs / p95=63 µs / p99=139.7 µs` full `StdioProxy` frame check (`n=1,000`, `i9-12900`) · `209 ns` taint · `2.3 µs` SQL lexer · `3.8 µs` 19-rule Sigma · `3.29 GB/s` (`0 B/op`, `0 allocs/op`) ASCII Unicode fast path · 10 MB frame no-deadlock | [docs/benchmarks.md](docs/benchmarks.md) · [`internal/proxy/bench_test.go`](internal/proxy/bench_test.go) |
 | Official `go-sdk` & Velociraptor Interop | Live `lock` / `verify` / `conformance` / OCSF `replay` walkthroughs | [docs/interop-go-sdk.md](docs/interop-go-sdk.md) · [docs/velociraptor-mcp.md](docs/velociraptor-mcp.md) |
 | Explicit Out-of-Scope Limits | Out-of-band OS syscalls (pair with `--with-srt`), prose persuasion NLP, live JWKS polling | [docs/comparison.md](docs/comparison.md) |
 

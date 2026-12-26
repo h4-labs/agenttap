@@ -336,6 +336,13 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 		raw = redacted
 	}
 
+	sanitized, uniV := guard.ScanAndSanitizeInvisibleUnicode(raw, sp.Cfg.RedactSecrets)
+	violations = append(violations, uniV...)
+	if len(uniV) > 0 && sp.Cfg.RedactSecrets {
+		ctx.Redacted = true
+		raw = sanitized
+	}
+
 	ev := sp.emit(ctx, violations)
 	if sp.Cfg.Enforce && (len(violations) > 0 || len(ev.SigmaMatches) > 0) {
 		return nil, true, blockedIDs

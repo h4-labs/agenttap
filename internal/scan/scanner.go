@@ -155,6 +155,7 @@ func Run(opts Options) (*Report, error) {
 			configCandidate{"User", "Kiro", filepath.Join(home, ".kiro", "settings", "mcp.json"), "json_mcp"},
 			configCandidate{"User", "Trae", filepath.Join(home, ".trae", "mcp.json"), "json_mcp"},
 			configCandidate{"User", "Amazon Q", filepath.Join(home, ".aws", "amazonq", "mcp.json"), "json_mcp"},
+			configCandidate{"User", "GitHub Copilot CLI", filepath.Join(home, ".copilot", "mcp-config.json"), "json_mcp"},
 		)
 		switch runtime.GOOS {
 		case "windows":
@@ -162,6 +163,9 @@ func Run(opts Options) (*Report, error) {
 				candidates = append(candidates,
 					configCandidate{"User", "Claude Desktop", filepath.Join(appData, "Claude", "claude_desktop_config.json"), "json_mcp"},
 					configCandidate{"User", "VS Code", filepath.Join(appData, "Code", "User", "mcp.json"), "json_mcp"},
+					configCandidate{"User", "Zed", filepath.Join(appData, "Zed", "settings.json"), "json_mcp"},
+					configCandidate{"User", "Cline", filepath.Join(appData, "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), "json_mcp"},
+					configCandidate{"User", "Roo Code", filepath.Join(appData, "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"), "json_mcp"},
 				)
 			}
 			if progData := os.Getenv("ProgramData"); progData != "" {
@@ -173,12 +177,18 @@ func Run(opts Options) (*Report, error) {
 			candidates = append(candidates,
 				configCandidate{"User", "Claude Desktop", filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json"), "json_mcp"},
 				configCandidate{"User", "VS Code", filepath.Join(home, "Library", "Application Support", "Code", "User", "mcp.json"), "json_mcp"},
+				configCandidate{"User", "Zed", filepath.Join(home, ".config", "zed", "settings.json"), "json_mcp"},
+				configCandidate{"User", "Cline", filepath.Join(home, "Library", "Application Support", "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), "json_mcp"},
+				configCandidate{"User", "Roo Code", filepath.Join(home, "Library", "Application Support", "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"), "json_mcp"},
 				configCandidate{"System", "Gemini CLI", "/Library/Application Support/GeminiCli/settings.json", "json_mcp"},
 			)
 		default:
 			candidates = append(candidates,
 				configCandidate{"User", "Claude Desktop", filepath.Join(home, ".config", "Claude", "claude_desktop_config.json"), "json_mcp"},
 				configCandidate{"User", "VS Code", filepath.Join(home, ".config", "Code", "User", "mcp.json"), "json_mcp"},
+				configCandidate{"User", "Zed", filepath.Join(home, ".config", "zed", "settings.json"), "json_mcp"},
+				configCandidate{"User", "Cline", filepath.Join(home, ".config", "Code", "User", "globalStorage", "saoudrizwan.claude-dev", "settings", "cline_mcp_settings.json"), "json_mcp"},
+				configCandidate{"User", "Roo Code", filepath.Join(home, ".config", "Code", "User", "globalStorage", "rooveterinaryinc.roo-cline", "settings", "mcp_settings.json"), "json_mcp"},
 				configCandidate{"System", "Gemini CLI", "/etc/gemini-cli/settings.json", "json_mcp"},
 			)
 		}

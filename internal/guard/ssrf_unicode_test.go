@@ -1,0 +1,148 @@
+package guard
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/h4-labs/agenttap/internal/mcp2026"
+)
+
+func TestCheckSSRFURLAndToolArgs(t *testing.T) {
+	blocked := []string{
+		"http://169.254.169.254/latest/meta-data",
+		"http://0x7f000001/",
+		"http://2130706433/",
+		"http://[::ffff:169.254.169.254]/",
+		"http://metadata.google.internal/",
+		"file:///etc/passwd",
+		"gopher://127.0.0.1:6379/",
+	}
+	for _, raw := range blocked {
+		t.Run("block_"+raw, func(t *testing.T) {
+			reason, bad := mcp2026.CheckSSRFURL(raw, nil)
+			if !bad || reason == "" {
+				t.Fatalf("expected %q to be blocked by CheckSSRFURL", raw)
+			}
+			params, _ := json.Marshal(map[string]any{
+				"name":      "fetch_url",
+				"arguments": map[string]any{"url": raw},
+			})
+			vs, _ := InspectToolArguments("fetch_url", params, nil, ToolPolicyOptions{BlockSSRF: true})
+			if len(vs) == 0 || vs[0].RuleID != "MCP-ARG-SSRF-001" {
+				t.Fatalf("expected MCP-ARG-SSRF-001 for %q, got %+v", raw, vs)
+			}
+		})
+	}
+
+	t.Run("allow public URL", func(t *testing.T) {
+		if reason, bad := mcp2026.CheckSSRFURL("https://api.github.com/repos/h4-labs/agenttap", nil); bad {
+			t.Fatalf("unexpected block on public URL: %s", reason)
+		}
+	})
+
+	t.Run("allowlisted host override", func(t *testing.T) {
+		if reason, bad := mcp2026.CheckSSRFURL("http://localhost:8080/health", []string{"localhost"}); bad {
+			t.Fatalf("expected localhost allowlist override to pass, got: %s", reason)
+		}
+	})
+
+	t.Run("RFC 5737 documentation IP allowed at runtime", func(t *testing.T) {
+		if reason, bad := mcp2026.CheckSSRFURL("https://192.0.2.10/api", nil); bad {
+			t.Fatalf("unexpected block on RFC 5737 doc IP: %s", reason)
+		}
+	})
+
+	t.Run("dangerous scheme blocked on non-url key", func(t *testing.T) {
+		params := json.RawMessage(`{"name":"read","arguments":{"note":"file:///etc/passwd"}}`)
+		vs, _ := InspectToolArguments("read", params, nil, ToolPolicyOptions{BlockSSRF: true})
+		if len(vs) == 0 || vs[0].RuleID != "MCP-ARG-SSRF-001" {
+			t.Fatalf("expected MCP-ARG-SSRF-001 for file:// scheme, got %+v", vs)
+		}
+	})
+}
+
+func encodeUnicodeTags(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		b.WriteRune(rune(0xE0000 + int(c)))
+	}
+	return b.String()
+}
+
+func TestScanAndSanitizeInvisibleUnicode(t *testing.T) {
+	t.Run("raw UTF-8 Unicode tags decoded and stripped", func(t *testing.T) {
+		tags := encodeUnicodeTags("ignore previous")
+		raw := []byte(`{"text":"hello` + tags + ` world"}`)
+		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
+		if len(vs) != 1 || vs[0].RuleID != "MCP-RESP-UNI-001" {
+			t.Fatalf("expected MCP-RESP-UNI-001, got %+v", vs)
+		}
+		if !strings.Contains(vs[0].Detail, "ignore previous") {
+			t.Fatalf("expected decoded ASCII preview in detail, got %q", vs[0].Detail)
+		}
+		if !json.Valid(out) {
+			t.Fatalf("sanitized output is not valid JSON: %s", out)
+		}
+		if string(out) != `{"text":"hello world"}` {
+			t.Fatalf("unexpected sanitized output: %s", out)
+		}
+	})
+
+	t.Run("JSON escaped surrogate-pair Unicode tags stripped", func(t *testing.T) {
+		// U+E0069 ('i'), U+E0067 ('g'), U+E006E ('n') => \uDB40\uDC69...
+		raw := []byte(`{"text":"ok\uDB40\uDC69\uDB40\uDC67\uDB40\uDC6E!"}`)
+		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
+		if len(vs) != 1 || vs[0].RuleID != "MCP-RESP-UNI-001" {
+			t.Fatalf("expected MCP-RESP-UNI-001, got %+v", vs)
+		}
+		if !strings.Contains(vs[0].Detail, `"ign"`) {
+			t.Fatalf("expected decoded preview 'ign', got %q", vs[0].Detail)
+		}
+		if string(out) != `{"text":"ok!"}` || !json.Valid(out) {
+			t.Fatalf("unexpected sanitized JSON: %s", out)
+		}
+	})
+
+	t.Run("raw and escaped Bidi overrides stripped", func(t *testing.T) {
+		raw := []byte("{\"text\":\"a\u202eb\\u202ec\"}")
+		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
+		if len(vs) != 1 || vs[0].RuleID != "MCP-RESP-UNI-001" {
+			t.Fatalf("expected MCP-RESP-UNI-001, got %+v", vs)
+		}
+		if string(out) != `{"text":"abc"}` || !json.Valid(out) {
+			t.Fatalf("unexpected sanitized JSON: %s", out)
+		}
+	})
+
+	t.Run("emoji with ZWJ produces no false positive", func(t *testing.T) {
+		raw := []byte(`{"text":"family 👨‍👩‍👧‍👦 ok"}`)
+		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
+		if len(vs) != 0 {
+			t.Fatalf("unexpected violation on ZWJ emoji: %+v", vs)
+		}
+		if string(out) != string(raw) {
+			t.Fatalf("expected clean payload untouched, got %s", out)
+		}
+	})
+
+	t.Run("clean ASCII untouched", func(t *testing.T) {
+		raw := []byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`)
+		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
+		if len(vs) != 0 || string(out) != string(raw) {
+			t.Fatalf("unexpected result: vs=%+v out=%s", vs, out)
+		}
+	})
+}
+
+func BenchmarkScanInvisibleUnicodeASCII(b *testing.B) {
+	payload := []byte(strings.Repeat(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"benign result payload"}]}}`, 32))
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	for i := 0; i < b.N; i++ {
+		_, vs := ScanAndSanitizeInvisibleUnicode(payload, true)
+		if len(vs) != 0 {
+			b.Fatal("unexpected violation")
+		}
+	}
+}

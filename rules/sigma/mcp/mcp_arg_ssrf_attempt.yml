@@ -1,0 +1,21 @@
+title: MCP SSRF or Dangerous URL Scheme in Tool Argument
+id: 7a19c2e4-5d81-4f0b-9a22-6e1b3c4d5e01
+status: test
+description: Detects runtime MCP tool arguments targeting loopback, private, cloud metadata IPs/hosts, or dangerous URL schemes (file, gopher, dict, etc.).
+author: h4sec
+date: 2026-12-26
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-ARG-SSRF-001
+  condition: selection
+falsepositives:
+  - Authorized requests to explicitly allowlisted internal hosts
+level: critical
+tags:
+  - attack.initial_access
+  - attack.t1190
+  - attack.credential_access
+  - attack.t1552.005

@@ -15,6 +15,8 @@ type ToolPolicyOptions struct {
 	StrictSchema       bool
 	BlockCLIFlags      bool
 	EnforceReadOnlySQL bool
+	BlockSSRF          bool
+	AllowSSRFHosts     []string
 	ReadOnlyOnly       bool
 	DenyDestructive    bool
 	AllowTools         []string
@@ -35,6 +37,13 @@ var sqlTargetKeys = map[string]bool{
 	"query": true, "sql": true, "sql_query": true, "sqlquery": true,
 	"statement": true, "stmt": true, "command": true, "raw_sql": true, "rawsql": true,
 	"script": true, "text": true, "q": true,
+}
+
+var ssrfTargetKeys = map[string]bool{
+	"url": true, "uri": true, "endpoint": true, "webhook": true,
+	"callback": true, "callback_url": true, "href": true, "fetch_url": true,
+	"target_url": true, "base_url": true, "api_url": true, "redirect_uri": true,
+	"target": true, "source": true, "src": true, "link": true,
 }
 
 var dangerousSQLFunctions = map[string]bool{
@@ -129,7 +138,47 @@ func InspectToolArguments(toolName string, params json.RawMessage, meta *ToolMet
 		}
 	}
 
+	// 5. Runtime SSRF & Dangerous Scheme Guard.
+	if opts.BlockSSRF {
+		out = append(out, inspectSSRFArgs(toolName, argsMap, opts.AllowSSRFHosts)...)
+	}
+
 	return out, hintContradiction
+}
+
+func inspectSSRFArgs(toolName string, args map[string]any, allowedHosts []string) []mcp2026.Violation {
+	var out []mcp2026.Violation
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for ck, cv := range x {
+				walk(ck, cv)
+			}
+		case []any:
+			for _, item := range x {
+				walk(key, item)
+			}
+		case string:
+			trimmed := strings.TrimSpace(x)
+			lower := strings.ToLower(trimmed)
+			isDangerousScheme := strings.HasPrefix(lower, "file://") ||
+				strings.HasPrefix(lower, "gopher://") ||
+				strings.HasPrefix(lower, "dict://")
+			if ssrfTargetKeys[strings.ToLower(key)] || isDangerousScheme {
+				if reason, blocked := mcp2026.CheckSSRFURL(trimmed, allowedHosts); blocked {
+					out = append(out, mcp2026.Violation{
+						RuleID:   "MCP-ARG-SSRF-001",
+						Severity: "CRITICAL",
+						Title:    "SSRF or Dangerous URL Scheme Blocked in Tool Argument",
+						Detail:   fmt.Sprintf("tool %q arg %q rejected: %s", toolName, key, reason),
+					})
+				}
+			}
+		}
+	}
+	walk("", args)
+	return out
 }
 
 type sqlArgValue struct {

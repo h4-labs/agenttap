@@ -62,6 +62,7 @@ func DefaultConfig() Config {
 		ToolPolicy: guard.ToolPolicyOptions{
 			BlockCLIFlags:      true,
 			EnforceReadOnlySQL: true,
+			BlockSSRF:          true,
 		},
 		Taint:         guard.DefaultTaintConfig(),
 		MaxBodyBytes:  DefaultMaxBodyBytes,

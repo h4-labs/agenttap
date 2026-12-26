@@ -25,7 +25,7 @@ import (
 	"github.com/h4-labs/agenttap/rules"
 )
 
-var version = "0.8.0"
+var version = "0.9.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -115,6 +115,8 @@ type proxyFlags struct {
 	strictSchema       bool
 	readOnlyOnly       bool
 	denyDestructive    bool
+	blockSSRF          bool
+	allowSSRFHosts     string
 	taintGuard         bool
 	rateLimit          int
 	agentName          string
@@ -143,6 +145,8 @@ func registerCommonProxyFlags(fs *flag.FlagSet, pf *proxyFlags) {
 	fs.BoolVar(&pf.strictSchema, "strict-schema", false, "Reject undeclared or mismatched tools/call arguments against pinned inputSchema")
 	fs.BoolVar(&pf.readOnlyOnly, "read-only-only", false, "Allow only tools pinned with readOnlyHint=true")
 	fs.BoolVar(&pf.denyDestructive, "deny-destructive", false, "Block tools pinned with destructiveHint=true")
+	fs.BoolVar(&pf.blockSSRF, "block-ssrf", true, "Block SSRF targets and dangerous URL schemes in tool arguments")
+	fs.StringVar(&pf.allowSSRFHosts, "allow-ssrf-hosts", "", "Comma-separated hostnames allowed by the runtime SSRF guard")
 	fs.BoolVar(&pf.taintGuard, "taint-guard", true, "Track cross-server toxic-flow taint across open-world tools and sinks")
 	fs.IntVar(&pf.rateLimit, "rate-limit", 0, "Maximum tool calls per minute per tool/session (0=unlimited)")
 	fs.StringVar(&pf.agentName, "agent-name", "", "Agent label recorded in OCSF ai_agent telemetry")
@@ -763,6 +767,12 @@ func buildProxyConfigFromFlags(pf proxyFlags) (proxy.Config, func(), error) {
 		if pol.EnforceReadOnlySQL != nil {
 			cfg.ToolPolicy.EnforceReadOnlySQL = *pol.EnforceReadOnlySQL
 		}
+		if pol.BlockSSRF != nil {
+			cfg.ToolPolicy.BlockSSRF = *pol.BlockSSRF
+		}
+		if len(pol.AllowSSRFHosts) > 0 {
+			cfg.ToolPolicy.AllowSSRFHosts = pol.AllowSSRFHosts
+		}
 		cfg.ToolPolicy.ReadOnlyOnly = pol.ReadOnlyOnly
 		cfg.ToolPolicy.DenyDestructive = pol.DenyDestructive
 		cfg.ToolPolicy.AllowTools = pol.AllowTools
@@ -899,6 +909,12 @@ func buildProxyConfigFromFlags(pf proxyFlags) (proxy.Config, func(), error) {
 	if pf.denyDestructive {
 		cfg.ToolPolicy.DenyDestructive = true
 	}
+	if !pf.blockSSRF {
+		cfg.ToolPolicy.BlockSSRF = false
+	}
+	if pf.allowSSRFHosts != "" {
+		cfg.ToolPolicy.AllowSSRFHosts = splitCSV(pf.allowSSRFHosts)
+	}
 	if !pf.taintGuard {
 		cfg.Taint.Enabled = false
 	}
@@ -969,6 +985,7 @@ func buildProxyConfig(enforce, redact bool, rootsCSV, hostsCSV, originsCSV, sigm
 		sigmaDir:       sigmaDir,
 		ocsfPath:       ocsfPath,
 		lockfile:       lockfilePath,
+		blockSSRF:      true,
 		taintGuard:     true,
 	})
 }

@@ -1,0 +1,19 @@
+title: MCP Hidden Unicode Tag or Bidi Override in Server Payload
+id: 7a19c2e4-5d81-4f0b-9a22-6e1b3c4d5e02
+status: test
+description: Detects invisible Unicode Tag block characters (U+E0000..U+E007F) or Bidi override/isolate controls inside MCP server responses or frames.
+author: h4sec
+date: 2026-12-26
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains: MCP-RESP-UNI-001
+  condition: selection
+falsepositives:
+  - None
+level: critical
+tags:
+  - attack.defense_evasion
+  - attack.t1027
