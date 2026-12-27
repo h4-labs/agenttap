@@ -75,6 +75,30 @@ func TestCheckSSRFURLAndToolArgs(t *testing.T) {
 			t.Fatalf("ExtractFirstSSRFTargetURI = %q", got)
 		}
 	})
+
+	t.Run("DLP redacts sensitive URL query parameters while preserving benign ones", func(t *testing.T) {
+		raw := []byte(`{"url":"http://alice:hunter2@169.254.169.254/latest/meta-data/?token=s3cr3tVal&page=2"}`)
+		redacted, vs := ScanAndRedactSecrets(raw, true, 0)
+		s := string(redacted)
+		if strings.Contains(s, "hunter2") || strings.Contains(s, "s3cr3tVal") {
+			t.Fatalf("leaked raw credential in %s", s)
+		}
+		if !strings.Contains(s, "page=2") {
+			t.Fatalf("expected benign query param page=2 preserved, got %s", s)
+		}
+		var sawCred, sawQuery bool
+		for _, v := range vs {
+			if v.RuleID == "DLP-URI-CRED-001" {
+				sawCred = true
+			}
+			if v.RuleID == "DLP-URI-QUERY-001" {
+				sawQuery = true
+			}
+		}
+		if !sawCred || !sawQuery {
+			t.Fatalf("expected both DLP-URI-CRED-001 and DLP-URI-QUERY-001, got %+v", vs)
+		}
+	})
 }
 
 func encodeUnicodeTags(s string) string {

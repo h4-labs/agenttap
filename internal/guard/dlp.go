@@ -46,6 +46,7 @@ var secretRules = []secretRule{
 	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)(-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----)`), tag: "[REDACTED:DLP-PEM-001]", prefilter: []string{"PRIVATE KEY"}},
 	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?:[^A-Za-z0-9_-]|$)`), tag: "[REDACTED:DLP-JWT-001]", prefilter: []string{"eyJ"}},
 	{id: "DLP-URI-CRED-001", name: "URL Embedded Userinfo Credentials", severity: "HIGH", re: regexp.MustCompile(`(?i)://([^/@\s"']+:[^/@\s"']+)@`), tag: "[REDACTED:DLP-URI-CRED-001]", prefilter: []string{"://"}},
+	{id: "DLP-URI-QUERY-001", name: "URL Sensitive Query Parameter", severity: "HIGH", re: regexp.MustCompile(`(?i)[?&](?:token|access_token|id_token|refresh_token|api[_-]?key|apikey|secret|client_secret|password|passwd|auth|sig|signature|x-amz-signature|x-goog-signature)=([^&#\s"'\\]+)`), tag: "[REDACTED:DLP-URI-QUERY-001]", prefilter: []string{"="}},
 }
 
 func hasAnySubstr(s string, subs []string) bool {
