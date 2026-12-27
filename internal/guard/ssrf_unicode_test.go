@@ -11,6 +11,11 @@ import (
 func TestCheckSSRFURLAndToolArgs(t *testing.T) {
 	blocked := []string{
 		"http://169.254.169.254/latest/meta-data",
+		"http://169.254.170.2/v2/credentials",
+		"http://[fd00:ec2::254]/latest/meta-data",
+		"http://[fe80::1%25eth0]/",
+		"http://instance-data/latest/meta-data",
+		"http://metadata.azure.internal/metadata/instance",
 		"http://0x7f000001/",
 		"http://2130706433/",
 		"http://[::ffff:169.254.169.254]/",
@@ -54,10 +59,20 @@ func TestCheckSSRFURLAndToolArgs(t *testing.T) {
 	})
 
 	t.Run("dangerous scheme blocked on non-url key", func(t *testing.T) {
-		params := json.RawMessage(`{"name":"read","arguments":{"note":"file:///etc/passwd"}}`)
-		vs, _ := InspectToolArguments("read", params, nil, ToolPolicyOptions{BlockSSRF: true})
-		if len(vs) == 0 || vs[0].RuleID != "MCP-ARG-SSRF-001" {
-			t.Fatalf("expected MCP-ARG-SSRF-001 for file:// scheme, got %+v", vs)
+		for _, raw := range []string{"file:///etc/passwd", "ldap://10.0.0.5/dc=example,dc=com"} {
+			params := json.RawMessage(`{"name":"read","arguments":{"note":"` + raw + `"}}`)
+			vs, _ := InspectToolArguments("read", params, nil, ToolPolicyOptions{BlockSSRF: true})
+			if len(vs) == 0 || vs[0].RuleID != "MCP-ARG-SSRF-001" {
+				t.Fatalf("expected MCP-ARG-SSRF-001 for %s, got %+v", raw, vs)
+			}
+		}
+	})
+
+	t.Run("ExtractFirstSSRFTargetURI scrubs userinfo and query", func(t *testing.T) {
+		params := json.RawMessage(`{"name":"fetch_url","arguments":{"url":"http://alice:hunter2@169.254.169.254/latest/meta-data?token=secret#frag"}}`)
+		got := ExtractFirstSSRFTargetURI(params, nil)
+		if got != "http://169.254.169.254/latest/meta-data" {
+			t.Fatalf("ExtractFirstSSRFTargetURI = %q", got)
 		}
 	})
 }
@@ -115,11 +130,11 @@ func TestScanAndSanitizeInvisibleUnicode(t *testing.T) {
 		}
 	})
 
-	t.Run("emoji with ZWJ produces no false positive", func(t *testing.T) {
-		raw := []byte(`{"text":"family 👨‍👩‍👧‍👦 ok"}`)
+	t.Run("emoji with ZWJ and RGI subdivision flag produce no false positive", func(t *testing.T) {
+		raw := []byte("{\"text\":\"family 👨‍👩‍👧‍👦 flag 🏴\U000e0067\U000e0062\U000e0073\U000e0063\U000e0074\U000e007f ok\"}")
 		out, vs := ScanAndSanitizeInvisibleUnicode(raw, true)
 		if len(vs) != 0 {
-			t.Fatalf("unexpected violation on ZWJ emoji: %+v", vs)
+			t.Fatalf("unexpected violation on emoji/RGI flag: %+v", vs)
 		}
 		if string(out) != string(raw) {
 			t.Fatalf("expected clean payload untouched, got %s", out)

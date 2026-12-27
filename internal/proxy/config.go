@@ -202,6 +202,14 @@ func inspectToolCallContext(
 	if hintContra {
 		ctx.HintContradiction = true
 	}
+	if ctx.TargetURI == "" {
+		for _, v := range argV {
+			if v.RuleID == "MCP-ARG-SSRF-001" {
+				ctx.TargetURI = guard.ExtractFirstSSRFTargetURI(params, cfg.ToolPolicy.AllowSSRFHosts)
+				break
+			}
+		}
+	}
 
 	if rl != nil && toolName != "" && !rl.allow(ctx.SessionID+":"+toolName) {
 		out = append(out, mcp2026.Violation{

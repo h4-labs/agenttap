@@ -44,14 +44,42 @@ func isBidiControl(r rune) bool {
 	return (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) || r == 0x061C
 }
 
+func rgiFlagLengthAt(payload []byte, start int) int {
+	r, size := utf8.DecodeRune(payload[start:])
+	if r != 0x1F3F4 {
+		return 0
+	}
+	pos := start + size
+	tagLen := 0
+	for pos < len(payload) {
+		tr, tsize := utf8.DecodeRune(payload[pos:])
+		if tr == 0xE007F {
+			if tagLen >= 2 && tagLen <= 12 {
+				return (pos + tsize) - start
+			}
+			return 0
+		}
+		if (tr >= 0xE0061 && tr <= 0xE007A) || (tr >= 0xE0030 && tr <= 0xE0039) {
+			tagLen++
+			if tagLen > 12 {
+				return 0
+			}
+			pos += tsize
+			continue
+		}
+		return 0
+	}
+	return 0
+}
+
 // ScanAndSanitizeInvisibleUnicode detects and optionally strips Unicode Tag
 // block characters (U+E0000..U+E007F) and Bidi override/isolate controls
 // (U+202A..U+202E, U+2066..U+2069, U+061C) from both raw UTF-8 bytes and JSON
 // \uXXXX / UTF-16 surrogate pair escape sequences.
 //
-// Zero-width joiners (U+200D) are intentionally allowed so normal emojis never
-// trigger false positives. Pure ASCII payloads without \u escapes return with
-// zero allocations.
+// Zero-width joiners (U+200D) and RGI subdivision flag sequences are
+// intentionally allowed so normal emojis never trigger false positives. Pure
+// ASCII payloads without \u escapes return with zero allocations.
 func ScanAndSanitizeInvisibleUnicode(payload []byte, sanitize bool) ([]byte, []mcp2026.Violation) {
 	if len(payload) == 0 {
 		return payload, nil
@@ -123,6 +151,14 @@ func ScanAndSanitizeInvisibleUnicode(payload []byte, sanitize bool) ([]byte, []m
 				out = append(out, b)
 			}
 			i++
+			continue
+		}
+
+		if skip := rgiFlagLengthAt(payload, i); skip > 0 {
+			if sanitize {
+				out = append(out, payload[i:i+skip]...)
+			}
+			i += skip
 			continue
 		}
 

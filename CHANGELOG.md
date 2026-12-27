@@ -2,7 +2,17 @@
 
 All notable changes to `agenttap` are documented here.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-27
+
+### Added
+- Structured `mcp.target_uri` emission (userinfo/query/fragment stripped) on `MCP-ARG-SSRF-001` tool-call events across stdio and HTTP proxies so downstream correlation consumes the target directly.
+- RGI subdivision flag sequence skipping in `ScanAndSanitizeInvisibleUnicode` (preserving the zero-alloc ASCII fast path).
+- Aligned `hasDangerousScheme` across non-URL tool argument keys (`ftp://`, `ldap://`, `ldaps://`, `php://`, `jar://`, `netdoc://`, `expect://`) with `CheckSSRFURL`, and added `metadata.azure.internal` / `instance-data` to `AuditCIMDURL` / `CheckSSRFURL`.
+
+### Fixed
+- Strip IPv6 zone IDs (`WithZone("").Unmap()`) in `parseAnyIP` before SSRF classification.
+
+## [0.9.0] - 2026-12-26
 
 ### Added
 - `StdioProxy` `n=1,000` latency benchmark (`p50=50.9 µs`, `p95=63 µs`, `p99=139.7 µs`).

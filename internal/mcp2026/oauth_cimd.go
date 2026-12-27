@@ -74,7 +74,8 @@ func AuditCIMDURL(rawURL string) []Violation {
 
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		host == "metadata.google.internal" || host == "metadata.goog" {
+		host == "metadata.google.internal" || host == "metadata.goog" ||
+		host == "metadata.azure.internal" || host == "instance-data" {
 		out = append(out, Violation{
 			RuleID:   "MCP-CIMD-005",
 			Severity: "CRITICAL",
@@ -212,7 +213,8 @@ func CheckSSRFURL(rawURL string, allowedHosts []string) (string, bool) {
 		}
 	}
 	if host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		host == "metadata.google.internal" || host == "metadata.goog" || host == "metadata.azure.internal" {
+		host == "metadata.google.internal" || host == "metadata.goog" ||
+		host == "metadata.azure.internal" || host == "instance-data" {
 		return fmt.Sprintf("loopback or cloud metadata host %q blocked", host), true
 	}
 	if ip, ok := parseAnyIP(host); ok && isPrivateOrMetadataIP(ip) {
@@ -225,7 +227,7 @@ func CheckSSRFURL(rawURL string, allowedHosts []string) (string, bool) {
 // and 2/3/4-part inet_aton shorthand/alternate-base IPv4 literals commonly used to bypass naive SSRF filters.
 func parseAnyIP(host string) (netip.Addr, bool) {
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return ip.Unmap(), true
+		return ip.WithZone("").Unmap(), true
 	}
 	parts := strings.Split(host, ".")
 	if len(parts) < 1 || len(parts) > 4 {

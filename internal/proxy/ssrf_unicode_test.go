@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/h4-labs/agenttap/internal/jsonrpc"
+	"github.com/h4-labs/agenttap/internal/telemetry"
 )
 
 func TestStdioProxyBlocksSSRFAndHandlesInvisibleUnicode(t *testing.T) {
@@ -105,5 +107,30 @@ func TestHTTPProxyBlocksSSRFAndUnicodeInjection(t *testing.T) {
 	}
 	if strings.Contains(recAudit.Body.String(), `\uDB40`) {
 		t.Fatalf("expected hidden Unicode tag stripped in audit mode, got %s", recAudit.Body.String())
+	}
+}
+
+func TestStdioProxyEmitsStructuredTargetURIOnSSRF(t *testing.T) {
+	var buf bytes.Buffer
+	cfg := DefaultConfig()
+	cfg.Enforce = true
+	cfg.RedactSecrets = true
+	cfg.OCSF = telemetry.NewOCSFWriter(&buf)
+	sp := NewStdioProxy(cfg)
+
+	frame := []byte(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"fetch_url","arguments":{"url":"http://u:pass@169.254.169.254/latest/meta-data?tok=1"}}}`)
+	_, blocked, _ := sp.inspectClientFrame(frame, jsonrpc.FramingNDJSON)
+	if !blocked {
+		t.Fatal("expected SSRF frame blocked")
+	}
+	var ev telemetry.OCSFEvent
+	if err := json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &ev); err != nil {
+		t.Fatalf("invalid OCSF JSONL: %v", err)
+	}
+	if ev.MCP.TargetURI != "http://169.254.169.254/latest/meta-data" {
+		t.Fatalf("expected scrubbed target_uri in OCSF event, got %q", ev.MCP.TargetURI)
+	}
+	if strings.Contains(ev.MCP.ArgumentsRaw, "u:pass@") {
+		t.Fatalf("expected URL userinfo redacted in arguments_raw, got %s", ev.MCP.ArgumentsRaw)
 	}
 }

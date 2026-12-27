@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 
@@ -146,6 +147,65 @@ func InspectToolArguments(toolName string, params json.RawMessage, meta *ToolMet
 	return out, hintContradiction
 }
 
+func hasDangerousScheme(lower string) bool {
+	for _, prefix := range []string{
+		"file://", "gopher://", "dict://", "ftp://",
+		"ldap://", "ldaps://", "php://", "jar://",
+		"netdoc://", "expect://",
+	} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// ExtractFirstSSRFTargetURI returns the first blocked SSRF URL found in a tool call's
+// arguments with userinfo, query, and fragment stripped for safe OCSF target_uri emission.
+func ExtractFirstSSRFTargetURI(params json.RawMessage, allowedHosts []string) string {
+	argsMap := extractArgumentsMap(params)
+	if argsMap == nil {
+		return ""
+	}
+	var found string
+	var walk func(key string, v any)
+	walk = func(key string, v any) {
+		if found != "" {
+			return
+		}
+		switch x := v.(type) {
+		case map[string]any:
+			for ck, cv := range x {
+				walk(ck, cv)
+			}
+		case []any:
+			for _, item := range x {
+				walk(key, item)
+			}
+		case string:
+			trimmed := strings.TrimSpace(x)
+			if ssrfTargetKeys[strings.ToLower(key)] || hasDangerousScheme(strings.ToLower(trimmed)) {
+				if _, blocked := mcp2026.CheckSSRFURL(trimmed, allowedHosts); blocked {
+					found = sanitizeTargetURI(trimmed)
+				}
+			}
+		}
+	}
+	walk("", argsMap)
+	return found
+}
+
+func sanitizeTargetURI(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ""
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
 func inspectSSRFArgs(toolName string, args map[string]any, allowedHosts []string) []mcp2026.Violation {
 	var out []mcp2026.Violation
 	var walk func(key string, v any)
@@ -161,11 +221,7 @@ func inspectSSRFArgs(toolName string, args map[string]any, allowedHosts []string
 			}
 		case string:
 			trimmed := strings.TrimSpace(x)
-			lower := strings.ToLower(trimmed)
-			isDangerousScheme := strings.HasPrefix(lower, "file://") ||
-				strings.HasPrefix(lower, "gopher://") ||
-				strings.HasPrefix(lower, "dict://")
-			if ssrfTargetKeys[strings.ToLower(key)] || isDangerousScheme {
+			if ssrfTargetKeys[strings.ToLower(key)] || hasDangerousScheme(strings.ToLower(trimmed)) {
 				if reason, blocked := mcp2026.CheckSSRFURL(trimmed, allowedHosts); blocked {
 					out = append(out, mcp2026.Violation{
 						RuleID:   "MCP-ARG-SSRF-001",

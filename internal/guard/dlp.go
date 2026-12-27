@@ -45,6 +45,7 @@ var secretRules = []secretRule{
 	{id: "DLP-STRIPE-001", name: "Stripe Live Key", severity: "CRITICAL", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])((?:sk|rk)_live_[0-9A-Za-z]{20,})(?:[^A-Za-z0-9]|$)`), tag: "[REDACTED:DLP-STRIPE-001]", prefilter: []string{"k_live_"}},
 	{id: "DLP-PEM-001", name: "Private Key PEM Block", severity: "CRITICAL", re: regexp.MustCompile(`(?s)(-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----.*?-----END\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----|-----BEGIN\s+(?:RSA|EC|OPENSSH|DSA|PGP)?\s*PRIVATE KEY-----)`), tag: "[REDACTED:DLP-PEM-001]", prefilter: []string{"PRIVATE KEY"}},
 	{id: "DLP-JWT-001", name: "JSON Web Token", severity: "HIGH", re: regexp.MustCompile(`(?:^|[^A-Za-z0-9])(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})(?:[^A-Za-z0-9_-]|$)`), tag: "[REDACTED:DLP-JWT-001]", prefilter: []string{"eyJ"}},
+	{id: "DLP-URI-CRED-001", name: "URL Embedded Userinfo Credentials", severity: "HIGH", re: regexp.MustCompile(`(?i)://([^/@\s"']+:[^/@\s"']+)@`), tag: "[REDACTED:DLP-URI-CRED-001]", prefilter: []string{"://"}},
 }
 
 func hasAnySubstr(s string, subs []string) bool {
