@@ -2,6 +2,11 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.10.1] - 2026-12-27
+
+### Added
+- `DLP-URI-CRED-001` and `DLP-URI-QUERY-001` URL credential/query redaction and scrubbed `target_uri` metadata emission.
+
 ## [0.10.0] - 2026-12-27
 
 ### Added
