@@ -90,13 +90,16 @@ runs:
 
         if [[ "$ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ -n "$GOOS" ] && [ -n "$GOARCH" ]; then
           ext=""
-          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          if [ "$GOOS" = "windows" ]; then
+            ext=".exe"
+            BIN_PATH="$RUNNER_TEMP/agenttap.exe"
+          fi
           asset="agenttap_${ACTION_REF}_${GOOS}_${GOARCH}${ext}"
           base_url="https://github.com/h4-labs/agenttap/releases/download/${ACTION_REF}"
-          if curl -fsSL "${base_url}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt" && \
-             curl -fsSL "${base_url}/${asset}" -o "$RUNNER_TEMP/${asset}"; then
-            expected_sha=$(awk -v f="$asset" '$2 == f {print $1}' "$RUNNER_TEMP/SHA256SUMS.txt")
-            if [ -n "$expected_sha" ]; then
+          if curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/SHA256SUMS.txt" -o "$RUNNER_TEMP/SHA256SUMS.txt" && \
+             curl -fsSL --proto '=https' --tlsv1.2 "${base_url}/${asset}" -o "$RUNNER_TEMP/${asset}"; then
+            expected_sha=$(awk -v f="$asset" '$2 == f || $2 == "*"f {print $1}' "$RUNNER_TEMP/SHA256SUMS.txt")
+            if [ -n "$expected_sha" ] && [ "$(printf '%s\n' "$expected_sha" | wc -l)" -eq 1 ]; then
               actual_sha=$(sha256sum "$RUNNER_TEMP/${asset}" | awk '{print $1}')
               if [ "$expected_sha" = "$actual_sha" ]; then
                 mv "$RUNNER_TEMP/${asset}" "$BIN_PATH"
