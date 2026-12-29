@@ -25,12 +25,12 @@ go install github.com/h4-labs/agenttap/cmd/agenttap@v0.10.1
 # Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, Copilot CLI, Zed, Cline, Roo Code, OpenClaw configs & SKILL.md
 agenttap --format html --out agenttap-report.html
 
-# Watch 7 live MCP attacks blocked/sanitized offline with measured latencies
+# Watch 8 offline MCP guard & telemetry checks with measured latencies
 agenttap demo
 ```
 
 ```text
-agenttap 0.9.0 — offline security simulation (zero network, zero cloud)
+agenttap 0.10.1 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------

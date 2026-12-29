@@ -88,7 +88,7 @@ Usage:
   agenttap audit-cimd <url> [url...]               Audit CIMD / OAuth metadata URLs offline for SSRF
   agenttap audit-registry [flags]                  Passively audit official MCP Registry server metadata
   agenttap conformance [flags] [-- cmd...]         Run MCP 2026-07-28 / stdio / --oauth conformance & emit SARIF 2.1.0
-  agenttap demo                                    Run 5-attack offline guard demonstration with timings
+  agenttap demo                                    Run 8-case offline guard demonstration with timings
   agenttap version                                 Print version`)
 }
 
