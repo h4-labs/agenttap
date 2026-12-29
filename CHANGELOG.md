@@ -2,6 +2,15 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.11.0] - 2026-12-29
+
+### Added
+- `DLP-SAAS-001` detection and redaction for DigitalOcean (`dop_v1_`), Linear (`lin_api_`), Databricks (`dapi`), and age (`AGE-SECRET-KEY-1`) secret keys.
+- Extended `DLP-AI-001` coverage for `sk-svcacct-`, `sk-admin-`, Perplexity (`pplx-`), and xAI (`xai-`) API keys.
+
+### Fixed
+- Extended `DLP-URI-QUERY-001` delimiter matching to `[?&#]` so OAuth implicit-flow secrets carried in URL fragments (`#access_token=...`, `#id_token=...`) are detected and redacted while preserving benign fragment parameters.
+
 ## [0.10.1] - 2026-12-27
 
 ### Added
