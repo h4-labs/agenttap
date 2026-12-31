@@ -1,0 +1,21 @@
+title: MCP Modern SaaS Token or URI Query/Fragment Credential Leak
+id: 1a2b3c4d-0023-4b11-9001-aabbccddeeff
+status: test
+description: Detects modern SaaS/AI platform tokens (DLP-SAAS-001) or OAuth/signed-URL credentials embedded in URI query or fragment parameters (DLP-URI-QUERY-001) intercepted on the MCP wire.
+author: h4sec
+date: 2026-12-31
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains:
+      - DLP-SAAS-001
+      - DLP-URI-QUERY-001
+  condition: selection
+falsepositives:
+  - Synthetic fixture strings exercising DLP redaction rules
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1552
