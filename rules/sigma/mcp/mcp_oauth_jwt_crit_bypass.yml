@@ -1,0 +1,20 @@
+title: MCP OAuth JWT Unsupported Critical Header Extension
+id: 1a2b3c4d-0022-4b11-9001-aabbccddeeff
+status: test
+description: Detects MCP OAuth JWT tokens declaring unsupported RFC 7515 crit header parameters rejected by MCP-OAUTH-005.
+author: h4sec
+date: 2026-12-31
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains:
+      - MCP-OAUTH-005
+  condition: selection
+falsepositives:
+  - Custom identity providers emitting non-standard critical JOSE extensions
+level: high
+tags:
+  - attack.credential_access
+  - attack.t1528

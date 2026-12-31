@@ -3,6 +3,8 @@ package telemetry
 import (
 	"path/filepath"
 	"testing"
+
+	"github.com/h4-labs/agenttap/internal/mcp2026"
 )
 
 // TestBundledSigmaRules_TruePositivesAndZeroFalsePositives loads the actual Sigma v2
@@ -14,8 +16,8 @@ func TestBundledSigmaRules_TruePositivesAndZeroFalsePositives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSigmaDir(%s): %v", rulesDir, err)
 	}
-	if len(eng.Rules) < 18 {
-		t.Fatalf("expected at least 18 bundled Sigma rules, got %d", len(eng.Rules))
+	if len(eng.Rules) < 24 {
+		t.Fatalf("expected at least 24 bundled Sigma rules, got %d", len(eng.Rules))
 	}
 
 	// Verify burst credential probing correlation rule fires on >=3 events in 60s window.
@@ -85,5 +87,40 @@ func TestBundledSigmaRules_TruePositivesAndZeroFalsePositives(t *testing.T) {
 	}, nil, nil)
 	if matches := eng.Evaluate(imds.FlatFields()); len(matches) == 0 {
 		t.Fatalf("expected Sigma match on IMDS SSRF attempt")
+	}
+
+	// 5. Read-only SQL XML/DuckDB bypass -> triggers sql bypass rule.
+	sqlBypass := NewOCSFEvent(OCSFMCPContext{
+		EventType:    "mcp.tool_call",
+		Transport:    "stdio",
+		Direction:    "client->server",
+		Method:       "tools/call",
+		ToolName:     "query_db",
+		ArgumentsRaw: `{"sql":"SELECT duckdb_secrets()"}`,
+	}, nil, nil)
+	if matches := eng.Evaluate(sqlBypass.FlatFields()); len(matches) == 0 {
+		t.Fatalf("expected Sigma match on duckdb_secrets SQL bypass")
+	}
+
+	// 6. JWT crit extension bypass -> triggers MCP-OAUTH-005 rule.
+	jwtCrit := NewOCSFEvent(OCSFMCPContext{
+		EventType: "mcp.auth",
+		Transport: "streamable_http",
+		Direction: "client->server",
+		Method:    "tools/call",
+	}, []mcp2026.Violation{{RuleID: "MCP-OAUTH-005", Severity: "HIGH"}}, nil)
+	if matches := eng.Evaluate(jwtCrit.FlatFields()); len(matches) == 0 {
+		t.Fatalf("expected Sigma match on MCP-OAUTH-005 JWT crit rejection")
+	}
+
+	// 7. Modern SaaS / URI query token leak -> triggers DLP-SAAS-001/DLP-URI-QUERY-001 rule.
+	saasLeak := NewOCSFEvent(OCSFMCPContext{
+		EventType: "mcp.tool_call",
+		Transport: "streamable_http",
+		Direction: "server->client",
+		Method:    "tools/call",
+	}, []mcp2026.Violation{{RuleID: "DLP-SAAS-001", Severity: "HIGH"}}, nil)
+	if matches := eng.Evaluate(saasLeak.FlatFields()); len(matches) == 0 {
+		t.Fatalf("expected Sigma match on DLP-SAAS-001 token exposure")
 	}
 }

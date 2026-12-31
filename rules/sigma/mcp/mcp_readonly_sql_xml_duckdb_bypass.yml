@@ -1,0 +1,30 @@
+title: MCP Read-Only SQL XML, Advisory Lock, HTTP, or DuckDB Bypass Attempt
+id: 1a2b3c4d-0021-4b11-9001-aabbccddeeff
+status: test
+description: Detects PostgreSQL XML/HTTP/advisory-lock or DuckDB secret-enumeration calls used to bypass read-only MCP SQL guards.
+author: h4sec
+date: 2026-12-31
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    mcp.event_type: mcp.tool_call
+    mcp.arguments|contains:
+      - query_to_xml
+      - table_to_xml
+      - database_to_xml
+      - pg_advisory_
+      - duckdb_secrets
+      - http_get(
+      - http_post(
+      - http_put(
+      - http_delete(
+  condition: selection
+falsepositives:
+  - Authorized administrative diagnostics on dedicated non-read-only tools
+level: critical
+tags:
+  - attack.exfiltration
+  - attack.t1552
+  - atlas.t0051

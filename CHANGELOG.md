@@ -2,6 +2,14 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.13.0] - 2026-12-31
+
+### Added
+- Added 3 embedded Sigma v2 detection rules (`21` -> `24` rules total):
+  - `mcp_readonly_sql_xml_duckdb_bypass.yml` (PostgreSQL XML/advisory-lock/HTTP and `duckdb_secrets` read-only SQL bypasses).
+  - `mcp_oauth_jwt_crit_bypass.yml` (RFC 7515 `crit` JWT header extension rejection, `MCP-OAUTH-005`).
+  - `mcp_modern_saas_ai_token_leak.yml` (`DLP-SAAS-001` modern SaaS/AI token and `DLP-URI-QUERY-001` query/fragment credential leaks).
+
 ## [0.12.1] - 2026-12-31
 
 ### Fixed
