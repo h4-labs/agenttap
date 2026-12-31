@@ -106,3 +106,27 @@ func TestRedTeam_JWTVerifyHS256AndES256(t *testing.T) {
 		t.Fatalf("expected MCP-OAUTH-005 on invalid ES256 signature, got %+v", vs)
 	}
 }
+
+func TestV012JWTRejectsUnsupportedCritAndReservedIPs(t *testing.T) {
+	secret := []byte("super-secret-hmac-key-2026")
+	expFuture := time.Now().Add(10 * time.Minute).Unix()
+	claims := fmt.Sprintf(`{"iss":"https://auth.example.org","sub":"svc-agent","aud":"https://mcp.example.org","exp":%d}`, expFuture)
+	hdr := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT","crit":["b64"]}`))
+	pay := base64.RawURLEncoding.EncodeToString([]byte(claims))
+	input := hdr + "." + pay
+	mac := hmac.New(sha256.New, secret)
+	mac.Write([]byte(input))
+	tok := input + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	if _, vs := InspectBearerHeaderVerified("Bearer "+tok, "https://auth.example.org", "https://mcp.example.org", true, JWTVerifyConfig{HMACSecret: secret}); !hasRule(vs, "MCP-OAUTH-005") {
+		t.Fatalf("expected MCP-OAUTH-005 for unsupported JWT crit header, got %+v", vs)
+	}
+
+	for _, u := range []string{"https://192.0.0.1/meta", "https://240.0.0.1/meta"} {
+		if vs := AuditCIMDURL(u); !hasRule(vs, "MCP-CIMD-006") {
+			t.Fatalf("expected MCP-CIMD-006 for reserved IP %s, got %+v", u, vs)
+		}
+		if _, blocked := CheckSSRFURL(u, nil); !blocked {
+			t.Fatalf("expected CheckSSRFURL to block reserved IP %s", u)
+		}
+	}
+}
