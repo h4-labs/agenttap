@@ -2,6 +2,11 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.12.1] - 2026-12-31
+
+### Fixed
+- Synced embedded Sigma v2 rule `mcp_cross_agent_config_tampering.yml` with `RootsPolicy` (`v0.12.0`) to cover `.gemini/settings.json`, `.gemini/antigravity/mcp_config.json`, `.copilot/mcp-config.json`, `.config/zed/settings.json`, `.amazonq/mcp.json`, `.opencode/opencode.json`, `opencode.json`, `.roo/mcp.json`, `.kilocode/`, `.config/goose/config.yaml`, and `.aider.conf.yml`.
+
 ## [0.12.0] - 2026-12-31
 
 ### Added
