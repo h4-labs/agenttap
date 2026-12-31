@@ -19,6 +19,17 @@ detection:
       - .cursor/mcp.json
       - .clinerules
       - .codex/auth.json
+      - .gemini/settings.json
+      - .gemini/antigravity/mcp_config.json
+      - .copilot/mcp-config.json
+      - .config/zed/settings.json
+      - .amazonq/mcp.json
+      - .opencode/opencode.json
+      - opencode.json
+      - .roo/mcp.json
+      - .kilocode/
+      - .config/goose/config.yaml
+      - .aider.conf.yml
       - .git/hooks
       - .git/config
   condition: selection
