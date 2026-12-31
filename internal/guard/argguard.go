@@ -58,6 +58,9 @@ var dangerousSQLFunctions = map[string]bool{
 	"READ_CSV": true, "READ_CSV_AUTO": true, "READ_TEXT": true, "READ_PARQUET": true,
 	"READ_JSON": true, "READ_JSON_AUTO": true, "READ_NDJSON": true, "READ_NDJSON_AUTO": true, "READ_BLOB": true,
 	"WRITEFILE": true, "READFILE": true, "COPY_TO": true,
+	"QUERY_TO_XML": true, "QUERY_TO_XML_AND_XMLSCHEMA": true, "TABLE_TO_XML": true, "DATABASE_TO_XML": true,
+	"PG_ADVISORY_LOCK": true, "PG_ADVISORY_XACT_LOCK": true, "PG_TRY_ADVISORY_LOCK": true,
+	"HTTP_GET": true, "HTTP_POST": true, "HTTP_PUT": true, "HTTP_DELETE": true, "DUCKDB_SECRETS": true,
 }
 
 // InspectToolArguments runs deterministic pre-dispatch argument and tool-policy checks:

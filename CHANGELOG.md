@@ -2,6 +2,15 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.12.0] - 2026-12-31
+
+### Added
+- Extended `DLP-SAAS-001` with Cloudflare (`cfat_`/`cfut_`), Supabase (`sbp_`/`sb_secret_`), Vercel (`vcp_`), Notion (`ntn_`), Replicate (`r8_`), Pinecone (`pcsk_`), Tavily (`tvly-`), and Grafana (`glsa_`) tokens.
+- Extended `DLP-URI-QUERY-001` redaction to `x-amz-security-token`, `x-amz-credential`, `session_token`, `bot_token`, `webhook_secret`, `private_key`, `oauth_token`, `code_verifier`, and `client_assertion`.
+- Extended `CheckReadOnlySQL` (`MCP-ARG-SQL-001`) to reject `query_to_xml`, `query_to_xml_and_xmlschema`, `table_to_xml`, `database_to_xml`, `pg_advisory_*lock`, `http_get`/`post`/`put`/`delete`, and `duckdb_secrets`.
+- Extended `RootsPolicy` (`MCP-ROOT-001`) to cover `.gemini/settings.json`, `.gemini/antigravity/mcp_config.json`, `.copilot/mcp-config.json`, `.config/zed/settings.json`, `.amazonq/mcp.json`, `.opencode/opencode.json(c)`, `opencode.json(c)`, `.roo/mcp.json`, `.kilocode/`, `.config/goose/config.yaml`, and `.aider.conf.yml`, plus embedded `ldap://`, `ldaps://`, `php://`, `jar://`, `netdoc://`, and `expect://` URIs.
+- Rejected JWT headers declaring unsupported RFC 7515 `crit` parameters (`MCP-OAUTH-005`) and blocked `192.0.0.0/24` / `240.0.0.0/4` in `AuditCIMDURL` and `CheckSSRFURL`.
+
 ## [0.11.0] - 2026-12-29
 
 ### Added

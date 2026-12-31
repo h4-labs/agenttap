@@ -141,6 +141,8 @@ var (
 	prefixDocV4_2    = netip.MustParsePrefix("198.51.100.0/24")
 	prefixDocV4_3    = netip.MustParsePrefix("203.0.113.0/24")
 	prefixBenchV4    = netip.MustParsePrefix("198.18.0.0/15")
+	prefixIETFProto  = netip.MustParsePrefix("192.0.0.0/24")
+	prefixReservedV4 = netip.MustParsePrefix("240.0.0.0/4")
 )
 
 func isNonPublicOrReserved(ip netip.Addr) bool {
@@ -157,7 +159,8 @@ func isNonPublicOrReserved(ip netip.Addr) bool {
 		prefixV4Compat6.Contains(ip) || prefixV4Trans6.Contains(ip) || prefix6to4.Contains(ip) ||
 		prefixTeredo.Contains(ip) ||
 		prefixDocV4_1.Contains(ip) || prefixDocV4_2.Contains(ip) ||
-		prefixDocV4_3.Contains(ip) || prefixBenchV4.Contains(ip) {
+		prefixDocV4_3.Contains(ip) || prefixBenchV4.Contains(ip) ||
+		prefixIETFProto.Contains(ip) || prefixReservedV4.Contains(ip) {
 		return true
 	}
 	return false
@@ -175,7 +178,8 @@ func isPrivateOrMetadataIP(ip netip.Addr) bool {
 	return prefixCGNAT.Contains(ip) || prefixSiteLocal6.Contains(ip) ||
 		prefixNAT64Well.Contains(ip) || prefixNAT64Local.Contains(ip) ||
 		prefixV4Compat6.Contains(ip) || prefixV4Trans6.Contains(ip) ||
-		prefix6to4.Contains(ip) || prefixTeredo.Contains(ip)
+		prefix6to4.Contains(ip) || prefixTeredo.Contains(ip) ||
+		prefixIETFProto.Contains(ip) || prefixReservedV4.Contains(ip)
 }
 
 // CheckSSRFURL checks a runtime URL argument for dangerous schemes or
@@ -335,7 +339,8 @@ func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience st
 			}}
 		}
 		var jwtHdr struct {
-			Alg string `json:"alg"`
+			Alg  string   `json:"alg"`
+			Crit []string `json:"crit"`
 		}
 		if err := json.Unmarshal(rawHdr, &jwtHdr); err != nil {
 			return claims, []Violation{{
@@ -343,6 +348,14 @@ func InspectBearerHeaderVerified(authHeader, expectedIssuer, expectedAudience st
 				Severity: "HIGH",
 				Title:    "Malformed JWT Header JSON",
 				Detail:   err.Error(),
+			}}
+		}
+		if len(jwtHdr.Crit) > 0 {
+			return claims, []Violation{{
+				RuleID:   "MCP-OAUTH-005",
+				Severity: "CRITICAL",
+				Title:    "Unsupported Critical JWT Header (RFC 7515)",
+				Detail:   fmt.Sprintf("JWT header declares unsupported crit parameters: %v", jwtHdr.Crit),
 			}}
 		}
 		if strings.EqualFold(jwtHdr.Alg, "none") {
