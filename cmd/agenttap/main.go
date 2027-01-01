@@ -25,7 +25,7 @@ import (
 	"github.com/h4-labs/agenttap/rules"
 )
 
-var version = "0.14.0"
+var version = "0.15.0"
 
 func main() {
 	telemetry.ProductVersion = version
@@ -36,6 +36,8 @@ func main() {
 	switch os.Args[1] {
 	case "scan":
 		os.Exit(runScan(os.Args[2:]))
+	case "diff":
+		os.Exit(runDiff(os.Args[2:]))
 	case "protect":
 		os.Exit(runProtect(os.Args[2:]))
 	case "unprotect":
@@ -77,6 +79,7 @@ func usage() {
 Usage:
   agenttap                                         Run zero-arg local MCP/Skill fleet scan (alias for 'scan')
   agenttap scan [flags]                            Audit local IDE configs, CODEX TOML, SKILL.md, and cross-server shadowing
+  agenttap diff <base.json> <head.json> [flags]    Compare two scan JSON snapshots (summary|json|md|svg)
   agenttap protect [flags]                         Safely wrap stdio MCP entries in a config with backup & optional --with-srt
   agenttap unprotect --config <path>               Restore original MCP config from backup or unwrap cleanly
   agenttap wrap [flags] -- <command> [args...]     Wrap a local stdio MCP server with policy, taint, lockfile & OCSF/Sigma
