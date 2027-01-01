@@ -25,7 +25,7 @@ func loadScanReport(path string) (*scan.Report, error) {
 
 func runDiff(args []string) int {
 	fs := flag.NewFlagSet("diff", flag.ContinueOnError)
-	format := fs.String("format", "summary", "Output format: summary|json|md|svg")
+	format := fs.String("format", "summary", "Output format: summary|json|md|svg|sarif|junit")
 	failOnReg := fs.Bool("fail-on-regression", false, "Exit 3 when verdict is regressed or mixed")
 	// Allow flags after positional <BASE> <HEAD> arguments for CLI consistency.
 	var flagArgs, posArgs []string
@@ -76,8 +76,17 @@ func runDiff(args []string) int {
 		fmt.Print(diff.RenderMarkdown(rep))
 	case "svg":
 		fmt.Println(diff.RenderSVG(rep))
+	case "sarif":
+		out, err := diff.RenderSARIF(rep)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agenttap diff: %v\n", err)
+			return 1
+		}
+		fmt.Println(out)
+	case "junit":
+		fmt.Print(diff.RenderJUnit(rep))
 	default:
-		fmt.Fprintf(os.Stderr, "agenttap diff: unsupported format %q (expected summary|json|md|svg)\n", *format)
+		fmt.Fprintf(os.Stderr, "agenttap diff: unsupported format %q (expected summary|json|md|svg|sarif|junit)\n", *format)
 		return 2
 	}
 	if *failOnReg && (rep.Verdict == "regressed" || rep.Verdict == "mixed") {
