@@ -20,7 +20,7 @@ scoop bucket add h4-labs https://github.com/h4-labs/scoop-bucket
 scoop install h4-labs/agenttap
 
 # Go
-go install github.com/h4-labs/agenttap/cmd/agenttap@v0.16.0
+go install github.com/h4-labs/agenttap/cmd/agenttap@v0.17.0
 
 # Audit local Claude, Cursor, VS Code, Codex, Windsurf, Gemini, Copilot CLI, Zed, Cline, Roo Code, OpenClaw configs & SKILL.md
 agenttap --format html --out agenttap-report.html
@@ -30,7 +30,7 @@ agenttap demo
 ```
 
 ```text
-agenttap 0.16.0 — offline security simulation (zero network, zero cloud)
+agenttap 0.17.0 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
@@ -72,11 +72,11 @@ agenttap proxy --listen 127.0.0.1:8787 --target http://127.0.0.1:3000 --enforce 
 - **Semantic Argument Guards:** Blocks dash-prefixed CLI flag injection (`--output=...`), bypasses against `readOnlyHint: true` SQL tools (Postgres `E'...'`/`$tag$`, MySQL `/*!...*/`, `pg_read_file`, `load_extension`), SSRF/cloud-metadata URLs and dangerous schemes (`file://`, `gopher://`, `dict://`, hex/decimal/IPv6-mapped IP literals via `MCP-ARG-SSRF-001`), and `Roots` workspace/symlink/tilde escapes.
 - **Cross-Server Toxic-Flow Taint:** Tracks untrusted `openWorldHint` ingress across session header rotation and blocks downstream destructive sinks (`MCP-TAINT-001`).
 - **Wire DLP, Unicode Sanitizer & Protocol Security:** Redacts multiline PEM keys and JSON secrets; detects and strips hidden Unicode Tag blocks (`U+E0000..U+E007F`, including JSON UTF-16 surrogate pairs) and Bidi override/isolate controls (`MCP-RESP-UNI-001`) with a zero-alloc ASCII fast path; checks `Host`/`Origin` (anti-DNS-rebinding), SEP-2243 header parity, HS256/RS256/ES256 JWTs, CIMD SSRF (`169.254.169.254` / hex / IPv6), and bounded SSE/body sizes.
-- **OCSF 1.3 + Embedded Sigma v2:** Writes SHA-256/HMAC hash-chained OCSF JSONL logs (`agenttap replay` & `agenttap verify-chain`, 24 embedded Sigma rules).
+- **OCSF 1.3 + Embedded Sigma v2:** Writes SHA-256/HMAC hash-chained OCSF JSONL logs (`agenttap replay` & `agenttap verify-chain`, 25 embedded Sigma rules).
 
 ### 3. Gate CI/CD & Pre-Commit
 ```yaml
-- uses: h4-labs/agenttap@v0.16.0
+- uses: h4-labs/agenttap@v0.17.0
   with:
     mode: scan
     scan-path: "."

@@ -2,6 +2,36 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.17.0] - 2027-01-01
+
+### Added
+- MCP `2026-07-28` `params._meta` and SEP-2549 cache metadata wire auditing (`internal/mcp2026/meta2026.go`):
+  - `MCP-2026-PROTO-001`: detects non-string/malformed `params._meta["io.modelcontextprotocol/protocolVersion"]`, HTTP `Mcp-Protocol-Version` vs `_meta` mismatches, and mid-session ISO-date protocol downgrades via bounded FIFO `SessionProtocolTracker`.
+  - `MCP-2026-PROTO-002`: detects non-object `io.modelcontextprotocol/clientCapabilities` and missing `clientCapabilities` on `2026-07-28` `server/discover` requests.
+  - `MCP-2026-CACHE-001`: detects `result.cacheScope: "public"` responses carrying DLP/secret material (shared-cache credential exposure).
+  - `MCP-2026-CACHE-002`: detects unknown `cacheScope` values, malformed/negative `ttlMs`, and excessive `ttlMs > 86,400,000` (24h).
+- Embedded Sigma v2 rule `mcp_2026_meta_downgrade_or_cache_leak.yml` (`24` -> `25` rules total).
+
+### Fixed
+- `StdioProxy.inspectServerFrame` now passes the session's tracked `protocolVersion` (instead of `""`) into `InspectServerInitiatedRequest`, closing the blind spot where standalone `sampling/createMessage` and `elicitation/create` bypassed `MCP-2026-SAMP-001` and `MCP-2026-ELIC-001` on `2026-07-28` stdio sessions.
+- `ProbeStdioTools` (`internal/proxy/lock.go`) now includes `"io.modelcontextprotocol/clientCapabilities": {}` in `server/discover` `_meta` for strict `2026-07-28` server interoperability.
+- Added `sarif|junit` to `agenttap help` output for `agenttap diff`.
+
+## [0.16.0] - 2027-01-01
+
+### Added
+- `agenttap diff --format sarif|junit` exports (`OASIS SARIF 2.1.0` with SHA-256 `primaryLocationLineHash` and strict XML-escaped JUnit XML).
+
+## [0.15.0] - 2026-12-31
+
+### Added
+- `agenttap diff` (`agenttap-diff/v1`) fleet snapshot comparison engine with zero-script Delta SVG rendering.
+
+## [0.14.0] - 2026-12-31
+
+### Added
+- Extended `DLP-AI-001` and `DLP-SAAS-001` redaction for Cerebras (`csk-`), Together (`tgp_v1_`), W&B (`wandb_v1_`), Voyage (`pa-`), and Neon (`napi_`) tokens.
+
 ## [0.13.0] - 2026-12-31
 
 ### Added

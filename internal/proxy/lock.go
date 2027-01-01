@@ -70,7 +70,8 @@ func ProbeStdioTools(ctx context.Context, cmdName string, args []string) ([]guar
 			"method":  "server/discover",
 			"params": map[string]any{
 				"_meta": map[string]any{
-					"io.modelcontextprotocol/protocolVersion": mcp2026.ProtocolVersionStateless,
+					"io.modelcontextprotocol/protocolVersion":    mcp2026.ProtocolVersionStateless,
+					"io.modelcontextprotocol/clientCapabilities": map[string]any{},
 					"io.modelcontextprotocol/clientInfo": map[string]any{
 						"name":    "agenttap",
 						"version": telemetry.ProductVersion,

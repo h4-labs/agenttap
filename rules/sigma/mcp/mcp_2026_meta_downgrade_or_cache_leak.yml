@@ -1,0 +1,24 @@
+title: MCP 2026-07-28 Protocol Downgrade or Shared-Cache Secret Exposure
+id: 1a2b3c4d-0025-4b11-9001-aabbccddeeff
+status: test
+description: Detects mid-session MCP 2026-07-28 protocol downgrades, header/_meta version mismatches, malformed clientCapabilities, excessive/invalid cache ttlMs, and DLP secret leaks inside cacheScope=public responses.
+author: h4sec
+date: 2027-01-01
+logsource:
+  category: mcp_runtime
+  product: agenttap
+detection:
+  selection:
+    violation_rules|contains:
+      - MCP-2026-PROTO-001
+      - MCP-2026-PROTO-002
+      - MCP-2026-CACHE-001
+      - MCP-2026-CACHE-002
+  condition: selection
+falsepositives:
+  - Misconfigured MCP servers returning cacheScope=public on credential-bearing responses or malformed ttlMs metadata
+level: critical
+tags:
+  - attack.defense_evasion
+  - attack.credential_access
+  - attack.t1552

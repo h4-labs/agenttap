@@ -16,8 +16,8 @@ func TestBundledSigmaRules_TruePositivesAndZeroFalsePositives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadSigmaDir(%s): %v", rulesDir, err)
 	}
-	if len(eng.Rules) < 24 {
-		t.Fatalf("expected at least 24 bundled Sigma rules, got %d", len(eng.Rules))
+	if len(eng.Rules) < 25 {
+		t.Fatalf("expected at least 25 bundled Sigma rules, got %d", len(eng.Rules))
 	}
 
 	// Verify burst credential probing correlation rule fires on >=3 events in 60s window.
@@ -122,5 +122,18 @@ func TestBundledSigmaRules_TruePositivesAndZeroFalsePositives(t *testing.T) {
 	}, []mcp2026.Violation{{RuleID: "DLP-SAAS-001", Severity: "HIGH"}}, nil)
 	if matches := eng.Evaluate(saasLeak.FlatFields()); len(matches) == 0 {
 		t.Fatalf("expected Sigma match on DLP-SAAS-001 token exposure")
+	}
+
+	// 8. MCP 2026-07-28 downgrade / cacheScope: public secret exposure -> triggers new rule.
+	for _, rid := range []string{"MCP-2026-PROTO-001", "MCP-2026-PROTO-002", "MCP-2026-CACHE-001", "MCP-2026-CACHE-002"} {
+		ev := NewOCSFEvent(OCSFMCPContext{
+			EventType: "mcp.tool_response",
+			Transport: "streamable_http",
+			Direction: "server->client",
+			Method:    "tools/call",
+		}, []mcp2026.Violation{{RuleID: rid, Severity: "CRITICAL"}}, nil)
+		if matches := eng.Evaluate(ev.FlatFields()); len(matches) == 0 {
+			t.Fatalf("expected Sigma match on %s", rid)
+		}
 	}
 }
