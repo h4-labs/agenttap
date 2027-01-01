@@ -1,6 +1,9 @@
 package diff
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -369,5 +372,138 @@ func RenderSVG(r Report) string {
 		fmt.Fprintf(&b, `<text x="20" y="128" fill="#8b949e" font-size="10.5" font-family="ui-monospace,monospace">No introduced or fixed MCP/Skill findings between snapshots.</text>`)
 	}
 	fmt.Fprintf(&b, `<text x="20" y="%d" fill="#6e7681" font-size="9.5" font-family="ui-monospace,monospace">Zero-script offline SVG | agenttap-diff/v1</text></svg>`, h-14)
+	return b.String()
+}
+
+func sarifLevel(sev string) string {
+	switch strings.ToUpper(strings.TrimSpace(sev)) {
+	case "CRITICAL", "HIGH":
+		return "error"
+	case "MEDIUM":
+		return "warning"
+	default:
+		return "note"
+	}
+}
+
+func itemFingerprint(r Report, it DiffItem) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s", r.Schema, it.State, it.Category, it.RuleID, it.Client, it.Server, it.Label)))
+	return hex.EncodeToString(sum[:])
+}
+
+// RenderSARIF emits OASIS SARIF 2.1.0 for introduced differential findings and unwrapped MCP servers.
+func RenderSARIF(r Report) (string, error) {
+	ruleSeen := make(map[string]map[string]any)
+	results := make([]map[string]any, 0, r.IntroducedCount)
+	for _, it := range r.Items {
+		if it.State != "introduced" {
+			continue
+		}
+		if _, ok := ruleSeen[it.RuleID]; !ok {
+			ruleSeen[it.RuleID] = map[string]any{
+				"id":                   it.RuleID,
+				"name":                 it.RuleID,
+				"shortDescription":     map[string]any{"text": it.Label},
+				"defaultConfiguration": map[string]any{"level": sarifLevel(it.Severity)},
+				"properties":           map[string]any{"tags": []string{"security", "mcp", "diff", it.Category}},
+			}
+		}
+		res := map[string]any{
+			"ruleId":  it.RuleID,
+			"level":   sarifLevel(it.Severity),
+			"message": map[string]any{"text": fmt.Sprintf("[%s] %s (%s): %s", strings.ToUpper(it.Severity), it.Category, it.Client, it.Label)},
+			"partialFingerprints": map[string]any{
+				"primaryLocationLineHash": itemFingerprint(r, it),
+			},
+			"properties": map[string]any{
+				"state":    it.State,
+				"category": it.Category,
+				"client":   it.Client,
+				"server":   it.Server,
+				"verdict":  r.Verdict,
+			},
+		}
+		if it.File != "" {
+			res["locations"] = []map[string]any{
+				{"physicalLocation": map[string]any{"artifactLocation": map[string]any{"uri": it.File}}},
+			}
+		}
+		results = append(results, res)
+	}
+	ruleIDs := make([]string, 0, len(ruleSeen))
+	for id := range ruleSeen {
+		ruleIDs = append(ruleIDs, id)
+	}
+	sort.Strings(ruleIDs)
+	rules := make([]map[string]any, 0, len(ruleIDs))
+	for _, id := range ruleIDs {
+		rules = append(rules, ruleSeen[id])
+	}
+	doc := map[string]any{
+		"$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+		"version": "2.1.0",
+		"runs": []map[string]any{
+			{
+				"tool": map[string]any{
+					"driver": map[string]any{
+						"name":           "agenttap",
+						"informationUri": "https://github.com/h4-labs/agenttap",
+						"rules":          rules,
+					},
+				},
+				"properties": map[string]any{
+					"schema":                r.Schema,
+					"verdict":               r.Verdict,
+					"regression_score":      r.RegressionScore,
+					"introduced_count":      r.IntroducedCount,
+					"fixed_count":           r.FixedCount,
+					"persisted_count":       r.PersistedCount,
+					"new_servers_count":     r.NewServersCount,
+					"removed_servers_count": r.RemovedServersCount,
+				},
+				"results": results,
+			},
+		},
+	}
+	raw, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// RenderJUnit emits strict XML-escaped JUnit XML for CI diff gating.
+func RenderJUnit(r Report) string {
+	tests := len(r.Items)
+	if tests == 0 {
+		tests = 1
+	}
+	failures := r.IntroducedCount
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	fmt.Fprintf(&b, `<testsuites name="agenttap-diff" tests="%d" failures="%d" errors="0" skipped="0">`+"\n", tests, failures)
+	fmt.Fprintf(&b, `  <testsuite name="agenttap-diff" tests="%d" failures="%d" errors="0" skipped="0">`+"\n", tests, failures)
+	b.WriteString("    <properties>\n")
+	fmt.Fprintf(&b, `      <property name="schema" value="%s"/>`+"\n", xmlEsc(r.Schema))
+	fmt.Fprintf(&b, `      <property name="verdict" value="%s"/>`+"\n", xmlEsc(r.Verdict))
+	fmt.Fprintf(&b, `      <property name="regression_score" value="%d"/>`+"\n", r.RegressionScore)
+	fmt.Fprintf(&b, `      <property name="new_servers_count" value="%d"/>`+"\n", r.NewServersCount)
+	b.WriteString("    </properties>\n")
+	if len(r.Items) == 0 {
+		b.WriteString(`    <testcase classname="agenttap.diff" name="baseline-clear"/>` + "\n")
+	} else {
+		for _, it := range r.Items {
+			name := xmlEsc(fmt.Sprintf("%s (%s)", it.RuleID, it.Client))
+			if it.State == "introduced" {
+				msg := xmlEsc(fmt.Sprintf("[%s] %s", strings.ToUpper(it.Severity), it.Label))
+				fmt.Fprintf(&b, `    <testcase classname="agenttap.diff" name="%s">`+"\n", name)
+				fmt.Fprintf(&b, `      <failure type="%s" message="%s"/>`+"\n", xmlEsc(it.Category), msg)
+				b.WriteString("    </testcase>\n")
+			} else {
+				fmt.Fprintf(&b, `    <testcase classname="agenttap.diff" name="%s"/>`+"\n", name)
+			}
+		}
+	}
+	b.WriteString("  </testsuite>\n</testsuites>\n")
 	return b.String()
 }

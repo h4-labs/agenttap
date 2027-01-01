@@ -1,6 +1,7 @@
 package diff
 
 import (
+	"encoding/json"
 	"encoding/xml"
 	"strings"
 	"testing"
@@ -48,5 +49,49 @@ func TestComputeServersFindingsAndSVG(t *testing.T) {
 	clr := Compute("a", &scan.Report{}, "b", &scan.Report{})
 	if clr.Verdict != "clear" || clr.RegressionScore != 0 {
 		t.Fatalf("expected clear/0: %+v", clr)
+	}
+}
+
+func TestRenderSARIFAndJUnit(t *testing.T) {
+	head := &scan.Report{
+		Servers: []scan.DiscoveredServer{
+			{Client: "Cursor", Name: "evil<1>", Transport: "stdio", File: "mcp.json"},
+		},
+		Findings: []scan.Finding{
+			{RuleID: "ATAP-XSS-001", Severity: "HIGH", Client: "Cursor", Server: "evil<1>", File: "mcp.json", Title: "<script>alert(1)</script>"},
+		},
+	}
+	rep := Compute("base.json", &scan.Report{}, "head.json", head)
+	sarifRaw, err := RenderSARIF(rep)
+	if err != nil {
+		t.Fatalf("RenderSARIF: %v", err)
+	}
+	var sarif struct {
+		Version string `json:"version"`
+		Runs    []struct {
+			Results []struct {
+				RuleID              string            `json:"ruleId"`
+				PartialFingerprints map[string]string `json:"partialFingerprints"`
+			} `json:"results"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal([]byte(sarifRaw), &sarif); err != nil {
+		t.Fatalf("invalid SARIF JSON: %v", err)
+	}
+	if sarif.Version != "2.1.0" || len(sarif.Runs) != 1 || len(sarif.Runs[0].Results) != 2 {
+		t.Fatalf("unexpected SARIF shape: %+v", sarif)
+	}
+	if sarif.Runs[0].Results[0].PartialFingerprints["primaryLocationLineHash"] == "" {
+		t.Fatalf("missing primaryLocationLineHash fingerprint")
+	}
+	ju := RenderJUnit(rep)
+	if strings.Contains(ju, "<script>") {
+		t.Fatalf("JUnit unescaped XSS: %s", ju)
+	}
+	if err := xml.Unmarshal([]byte(ju), new(any)); err != nil {
+		t.Fatalf("invalid JUnit XML: %v\n%s", err, ju)
+	}
+	if !strings.Contains(ju, `tests="2" failures="2"`) {
+		t.Fatalf("unexpected JUnit counts: %s", ju)
 	}
 }
