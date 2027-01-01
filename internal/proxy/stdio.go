@@ -22,6 +22,7 @@ type StdioProxy struct {
 	Pin             *guard.SchemaPin
 	Taint           *guard.TaintTracker
 	RL              *rateLimiter
+	Proto           *mcp2026.SessionProtocolTracker
 	mu              sync.Mutex
 	translatedIDs   map[string]string
 	translatedOrder []string
@@ -72,6 +73,7 @@ func NewStdioProxy(cfg Config) *StdioProxy {
 		Pin:           newPinFromConfig(cfg),
 		Taint:         guard.NewTaintTracker(cfg.Taint),
 		RL:            newRateLimiter(cfg.RateLimitPerMin),
+		Proto:         mcp2026.NewSessionProtocolTracker(),
 		translatedIDs: make(map[string]string),
 	}
 }
@@ -182,14 +184,19 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 	}
 	var violations []mcp2026.Violation
 	var blockedIDs []json.RawMessage
+	wasTranslated := false
 
 	if sp.Cfg.BridgeMode != "" && sp.Cfg.BridgeMode != mcp2026.BridgeOff {
 		tr := mcp2026.TranslateRequest(raw, "", sp.Cfg.BridgeMode)
 		raw = tr.Body
 		if tr.TranslatedFrom != "" {
+			wasTranslated = true
 			if msgTmp, err := jsonrpc.ParseMessage(raw, fr); err == nil && msgTmp.IDString() != "" {
 				sp.recordTranslatedID(msgTmp.IDString(), tr.TranslatedFrom)
 			}
+		}
+		if tr.InjectProtoHeader != "" && sp.Proto != nil {
+			sp.Proto.Observe(sp.Cfg.SessionID, tr.InjectProtoHeader)
 		}
 	}
 
@@ -247,6 +254,14 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 			} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
 				ctx.TargetURI = extractTargetURI(msg.Params)
 			}
+			if !wasTranslated {
+				if rpVer, metaV := mcp2026.InspectRequestMeta(sp.Proto, sp.Cfg.SessionID, "", msg.Method, msg.Params); rpVer != "" {
+					ctx.ProtocolVersion = rpVer
+					violations = append(violations, metaV...)
+				} else {
+					violations = append(violations, metaV...)
+				}
+			}
 		}
 	} else {
 		violations = append(violations, mcp2026.Violation{
@@ -275,16 +290,19 @@ func (sp *StdioProxy) inspectClientFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 }
 
 func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte, bool, []json.RawMessage) {
+	effectiveProto := sp.Proto.Get(sp.Cfg.SessionID)
 	ctx := telemetry.OCSFMCPContext{
-		EventType: "mcp.tool_response",
-		Transport: "stdio",
-		Direction: "server->client",
-		SessionID: sp.Cfg.SessionID,
-		AgentName: sp.Cfg.AgentName,
-		Bytes:     len(raw),
+		EventType:       "mcp.tool_response",
+		Transport:       "stdio",
+		Direction:       "server->client",
+		ProtocolVersion: effectiveProto,
+		SessionID:       sp.Cfg.SessionID,
+		AgentName:       sp.Cfg.AgentName,
+		Bytes:           len(raw),
 	}
 	var violations []mcp2026.Violation
 	var blockedIDs []json.RawMessage
+	var respResults []json.RawMessage
 	translatedFrom := ""
 
 	if msgs, _, err := jsonrpc.ParseBatchOrMessage(raw, fr); err != nil {
@@ -306,6 +324,16 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 			if tf := sp.popTranslatedID(msgID); tf != "" && translatedFrom == "" {
 				translatedFrom = tf
 			}
+			if msg.IsResponse() {
+				if resPV := mcp2026.ExtractResultProtocolVersion(msg.Result); resPV != "" {
+					sp.Proto.Observe(sp.Cfg.SessionID, resPV)
+					if effectiveProto == "" || resPV > effectiveProto {
+						effectiveProto = resPV
+						ctx.ProtocolVersion = effectiveProto
+					}
+				}
+				respResults = append(respResults, msg.Result)
+			}
 			if msg.IsRequest() {
 				ctx.Method = msg.Method
 				switch msg.Method {
@@ -315,7 +343,7 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 					ctx.EventType = "mcp.elicitation"
 				}
 				violations = append(violations, mcp2026.InspectServerInitiatedRequest(
-					"", msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
+					effectiveProto, msg.Method, msg.Params, sp.Cfg.Sampling, sp.Cfg.Elicitation,
 				)...)
 			}
 			if msg.IsResponse() && hasToolsField(msg.Result) {
@@ -334,6 +362,10 @@ func (sp *StdioProxy) inspectServerFrame(raw []byte, fr jsonrpc.Framing) ([]byte
 	if len(dlpV) > 0 && sp.Cfg.RedactSecrets {
 		ctx.Redacted = true
 		raw = redacted
+	}
+	hasDLP := len(dlpV) > 0
+	for _, res := range respResults {
+		violations = append(violations, mcp2026.InspectServerCacheMetadata(res, hasDLP)...)
 	}
 
 	sanitized, uniV := guard.ScanAndSanitizeInvisibleUnicode(raw, sp.Cfg.RedactSecrets)

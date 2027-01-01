@@ -42,6 +42,7 @@ type HTTPProxy struct {
 	Pin    *guard.SchemaPin
 	Taint  *guard.TaintTracker
 	RL     *rateLimiter
+	Proto  *mcp2026.SessionProtocolTracker
 }
 
 func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
@@ -55,6 +56,7 @@ func NewHTTPProxy(targetURL string, cfg Config) (*HTTPProxy, error) {
 		Pin:    newPinFromConfig(cfg),
 		Taint:  guard.NewTaintTracker(cfg.Taint),
 		RL:     newRateLimiter(cfg.RateLimitPerMin),
+		Proto:  mcp2026.NewSessionProtocolTracker(),
 	}, nil
 }
 
@@ -356,6 +358,7 @@ func (hp *HTTPProxy) Handler() http.Handler {
 		}
 
 		// Optional 2025-x <-> 2026-07-28 bidirectional translation.
+		origProtoHeader := r.Header.Get(mcp2026.HeaderProtocolVersion)
 		translatedFrom := ""
 		if hp.Cfg.BridgeMode != "" && hp.Cfg.BridgeMode != mcp2026.BridgeOff && len(bytes.TrimSpace(body)) > 0 {
 			tr := mcp2026.TranslateRequest(body, r.Header.Get(mcp2026.HeaderProtocolVersion), hp.Cfg.BridgeMode)
@@ -439,6 +442,16 @@ func (hp *HTTPProxy) Handler() http.Handler {
 					} else if msg.Method == "resources/read" || msg.Method == "prompts/get" {
 						ctx.TargetURI = extractTargetURI(msg.Params)
 					}
+					if translatedFrom == "" {
+						if rpVer, metaV := mcp2026.InspectRequestMeta(hp.Proto, sessionID, origProtoHeader, msg.Method, msg.Params); rpVer != "" {
+							ctx.ProtocolVersion = rpVer
+							violations = append(violations, metaV...)
+						} else {
+							violations = append(violations, metaV...)
+						}
+					} else if hp.Proto != nil && r.Header.Get(mcp2026.HeaderProtocolVersion) != "" {
+						hp.Proto.Observe(sessionID, r.Header.Get(mcp2026.HeaderProtocolVersion))
+					}
 				}
 			}
 		}
@@ -494,11 +507,15 @@ func (hp *HTTPProxy) resolveSessionID(r *http.Request) string {
 }
 
 func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer string, meta reqBridgeMeta) ([]byte, bool, string) {
+	effectiveProto := protoVer
+	if effectiveProto == "" && hp.Proto != nil {
+		effectiveProto = hp.Proto.Get(meta.sessionID)
+	}
 	ctx := telemetry.OCSFMCPContext{
 		EventType:       "mcp.tool_response",
 		Transport:       transport,
 		Direction:       "server->client",
-		ProtocolVersion: protoVer,
+		ProtocolVersion: effectiveProto,
 		SessionID:       meta.sessionID,
 		TraceParent:     meta.traceParent,
 		Issuer:          meta.issuer,
@@ -507,6 +524,7 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 		Bytes:           len(body),
 	}
 	var violations []mcp2026.Violation
+	var respResults []json.RawMessage
 
 	if msgs, _, err := jsonrpc.ParseBatchOrMessage(body, jsonrpc.FramingNDJSON); err != nil {
 		violations = append(violations, mcp2026.Violation{
@@ -520,6 +538,18 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 			if ctx.RequestID == "" {
 				ctx.RequestID = msg.IDString()
 			}
+			if msg.IsResponse() {
+				if resPV := mcp2026.ExtractResultProtocolVersion(msg.Result); resPV != "" {
+					if hp.Proto != nil {
+						hp.Proto.Observe(meta.sessionID, resPV)
+					}
+					if effectiveProto == "" || resPV > effectiveProto {
+						effectiveProto = resPV
+						ctx.ProtocolVersion = effectiveProto
+					}
+				}
+				respResults = append(respResults, msg.Result)
+			}
 			if msg.IsRequest() {
 				ctx.Method = msg.Method
 				switch msg.Method {
@@ -529,7 +559,7 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 					ctx.EventType = "mcp.elicitation"
 				}
 				violations = append(violations, mcp2026.InspectServerInitiatedRequest(
-					protoVer, msg.Method, msg.Params, hp.Cfg.Sampling, hp.Cfg.Elicitation,
+					effectiveProto, msg.Method, msg.Params, hp.Cfg.Sampling, hp.Cfg.Elicitation,
 				)...)
 			}
 			if msg.IsResponse() && hasToolsField(msg.Result) {
@@ -548,6 +578,10 @@ func (hp *HTTPProxy) inspectServerPayload(body []byte, transport, protoVer strin
 	if len(dlpV) > 0 && hp.Cfg.RedactSecrets {
 		ctx.Redacted = true
 		body = redacted
+	}
+	hasDLP := len(dlpV) > 0
+	for _, res := range respResults {
+		violations = append(violations, mcp2026.InspectServerCacheMetadata(res, hasDLP)...)
 	}
 
 	sanitized, uniV := guard.ScanAndSanitizeInvisibleUnicode(body, hp.Cfg.RedactSecrets)
