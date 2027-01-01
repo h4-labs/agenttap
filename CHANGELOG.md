@@ -2,6 +2,14 @@
 
 All notable changes to `agenttap` are documented here.
 
+## [0.18.0] - 2027-01-01
+
+### Added
+- Live MCP `2026-07-28` `_meta` and SEP-2549 cache hygiene probes in `agenttap conformance` (`internal/conformance/conformance.go`):
+  - `MCP-CONF-2026-META-001` (`CWE-436`, `HIGH`): rejects mismatched `Mcp-Protocol-Version` vs `params._meta["io.modelcontextprotocol/protocolVersion"]`.
+  - `MCP-CONF-2026-META-002` (`CWE-20`, `HIGH`): enforces object-typed `params._meta["io.modelcontextprotocol/clientCapabilities"]` on `server/discover`.
+  - `MCP-CONF-2026-CACHE-001` (`CWE-524`/`CWE-613`, `CRITICAL`/`HIGH`): validates `result.cacheScope` / `result.ttlMs` and flags `cacheScope: "public"` responses carrying secret material on `server/discover` and `tools/list` while keeping benign public discovery metadata passing.
+
 ## [0.17.0] - 2027-01-01
 
 ### Added

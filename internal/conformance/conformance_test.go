@@ -164,3 +164,101 @@ func TestHelperConformanceMCP(t *testing.T) {
 		}
 	}
 }
+
+func findCheck(rep *Report, ruleID string) (CheckResult, bool) {
+	for _, c := range rep.Checks {
+		if c.RuleID == ruleID {
+			return c, true
+		}
+	}
+	return CheckResult{}, false
+}
+
+func TestRunHTTP_MCP2026MetaAndCacheProbes(t *testing.T) {
+	syntheticToken := "ghp_" + strings.Repeat("a1b2", 9)
+
+	// Case A: server accepts mismatched _meta/bad clientCapabilities and leaks secret under cacheScope=public.
+	leaky := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if r.Header.Get(mcp2026.HeaderMethod) == "server/discover" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","cacheScope":"public","ttlMs":60000,"token":"` + syntheticToken + `"}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`))
+	}))
+	defer leaky.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	leakyRep, err := RunHTTP(ctx, leaky.URL, HTTPOptions{})
+	if err != nil {
+		t.Fatalf("RunHTTP(leaky): %v", err)
+	}
+	for _, id := range []string{"MCP-CONF-2026-META-001", "MCP-CONF-2026-META-002", "MCP-CONF-2026-CACHE-001"} {
+		c, ok := findCheck(leakyRep, id)
+		if !ok || c.Status != StatusFail {
+			t.Fatalf("expected %s FAIL on leaky server, got %+v", id, c)
+		}
+	}
+	if c, _ := findCheck(leakyRep, "MCP-CONF-2026-CACHE-001"); c.Severity != "CRITICAL" || c.CWE != "CWE-524" {
+		t.Fatalf("expected CRITICAL/CWE-524 for public-cached secret, got %+v", c)
+	}
+
+	// Case B: invalid cacheScope and negative ttlMs on tools/list must fail HIGH/CWE-613.
+	badCache := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if r.Header.Get(mcp2026.HeaderMethod) == "tools/list" {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"cacheScope":"bogus","ttlMs":-1,"tools":[]}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"ok":true}}`))
+	}))
+	defer badCache.Close()
+
+	badCacheRep, err := RunHTTP(ctx, badCache.URL, HTTPOptions{})
+	if err != nil {
+		t.Fatalf("RunHTTP(badCache): %v", err)
+	}
+	if c, ok := findCheck(badCacheRep, "MCP-CONF-2026-CACHE-001"); !ok || c.Status != StatusFail || c.Severity != "HIGH" || c.CWE != "CWE-613" {
+		t.Fatalf("expected HIGH/CWE-613 FAIL on invalid cacheScope/ttlMs, got %+v", c)
+	}
+
+	// Case C: benign server/discover listing with cacheScope=public and ttlMs=3600000 (no secrets) must PASS.
+	benign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2026-07-28","cacheScope":"public","ttlMs":3600000,"capabilities":{"tools":{}}}}`))
+	}))
+	defer benign.Close()
+
+	benignRep, err := RunHTTP(ctx, benign.URL, HTTPOptions{})
+	if err != nil {
+		t.Fatalf("RunHTTP(benign): %v", err)
+	}
+	if c, ok := findCheck(benignRep, "MCP-CONF-2026-CACHE-001"); !ok || c.Status != StatusPass {
+		t.Fatalf("expected benign public server/discover cache metadata to PASS, got %+v", c)
+	}
+
+	// Case D: fronting the leaky server with agenttap proxy --enforce remediates all 3 probes.
+	cfg := proxy.DefaultConfig()
+	cfg.Enforce = true
+	hp, err := proxy.NewHTTPProxy(leaky.URL, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guarded := httptest.NewServer(hp.Handler())
+	defer guarded.Close()
+
+	guardedRep, err := RunHTTP(ctx, guarded.URL, HTTPOptions{})
+	if err != nil {
+		t.Fatalf("RunHTTP(guarded): %v", err)
+	}
+	for _, id := range []string{"MCP-CONF-2026-META-001", "MCP-CONF-2026-META-002", "MCP-CONF-2026-CACHE-001"} {
+		if c, ok := findCheck(guardedRep, id); !ok || c.Status != StatusPass {
+			t.Fatalf("expected proxy to remediate %s, got %+v\n%s", id, c, guardedRep.FormatMarkdown())
+		}
+	}
+}
