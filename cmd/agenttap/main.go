@@ -25,7 +25,7 @@ import (
 	"github.com/h4-labs/agenttap/rules"
 )
 
-var version = "0.18.0"
+var version = "0.19.0"
 
 func main() {
 	telemetry.ProductVersion = version
