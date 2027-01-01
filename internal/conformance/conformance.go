@@ -387,6 +387,130 @@ func RunHTTP(ctx context.Context, targetURL string, opts HTTPOptions) (*Report, 
 		}
 	}
 
+	// 9. MCP 2026-07-28 header vs params._meta protocolVersion parity.
+	metaMismatchBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2025-11-25","io.modelcontextprotocol/clientCapabilities":{}}}}`)
+	if resp, body, err := doProbe("", map[string]string{
+		"Content-Type":                "application/json",
+		mcp2026.HeaderProtocolVersion: mcp2026.ProtocolVersionStateless,
+		mcp2026.HeaderMethod:          "server/discover",
+	}, metaMismatchBody); err == nil {
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden || bytes.Contains(body, []byte(`"error"`)) {
+			rep.add(CheckResult{
+				RuleID:   "MCP-CONF-2026-META-001",
+				CWE:      "CWE-436",
+				Severity: "HIGH",
+				Title:    "MCP 2026-07-28 Header/_meta ProtocolVersion Parity",
+				Status:   StatusPass,
+				Detail:   fmt.Sprintf("rejected header/_meta protocolVersion mismatch (HTTP %d)", resp.StatusCode),
+			})
+		} else {
+			rep.add(CheckResult{
+				RuleID:      "MCP-CONF-2026-META-001",
+				CWE:         "CWE-436",
+				Severity:    "HIGH",
+				Title:       "MCP 2026-07-28 Header/_meta ProtocolVersion Parity",
+				Status:      StatusFail,
+				Detail:      fmt.Sprintf("accepted mismatched Mcp-Protocol-Version='2026-07-28' with _meta protocolVersion='2025-11-25' (HTTP %d)", resp.StatusCode),
+				Remediation: "Reject requests where Mcp-Protocol-Version disagrees with params._meta['io.modelcontextprotocol/protocolVersion'] or attempts a mid-session downgrade.",
+			})
+		}
+	}
+
+	// 10. MCP 2026-07-28 clientCapabilities object validation on server/discover.
+	badCapsBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":"invalid"}}}`)
+	if resp, body, err := doProbe("", map[string]string{
+		"Content-Type":                "application/json",
+		mcp2026.HeaderProtocolVersion: mcp2026.ProtocolVersionStateless,
+		mcp2026.HeaderMethod:          "server/discover",
+	}, badCapsBody); err == nil {
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden || bytes.Contains(body, []byte(`"error"`)) {
+			rep.add(CheckResult{
+				RuleID:   "MCP-CONF-2026-META-002",
+				CWE:      "CWE-20",
+				Severity: "HIGH",
+				Title:    "MCP 2026-07-28 clientCapabilities Object Enforcement",
+				Status:   StatusPass,
+				Detail:   fmt.Sprintf("rejected non-object _meta clientCapabilities on server/discover (HTTP %d)", resp.StatusCode),
+			})
+		} else {
+			rep.add(CheckResult{
+				RuleID:      "MCP-CONF-2026-META-002",
+				CWE:         "CWE-20",
+				Severity:    "HIGH",
+				Title:       "MCP 2026-07-28 clientCapabilities Object Enforcement",
+				Status:      StatusFail,
+				Detail:      fmt.Sprintf("accepted non-object _meta['io.modelcontextprotocol/clientCapabilities'] on server/discover (HTTP %d)", resp.StatusCode),
+				Remediation: "Require params._meta['io.modelcontextprotocol/clientCapabilities'] to be a JSON object on MCP 2026-07-28 server/discover requests.",
+			})
+		}
+	}
+
+	// 11. SEP-2549 cacheScope / ttlMs hygiene on compliant server/discover and tools/list responses.
+	var cacheIssues []string
+	hasCriticalCacheLeak := false
+	cacheProbes := []struct {
+		method string
+		body   []byte
+	}{
+		{
+			method: "server/discover",
+			body:   []byte(`{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`),
+		},
+		{
+			method: "tools/list",
+			body:   []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}`),
+		},
+	}
+	for _, cp := range cacheProbes {
+		resp, body, err := doProbe("", map[string]string{
+			"Content-Type":                "application/json",
+			mcp2026.HeaderProtocolVersion: mcp2026.ProtocolVersionStateless,
+			mcp2026.HeaderMethod:          cp.method,
+		}, cp.body)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		var env struct {
+			Result json.RawMessage `json:"result"`
+		}
+		if json.Unmarshal(body, &env) != nil || len(bytes.TrimSpace(env.Result)) == 0 {
+			continue
+		}
+		_, dlpV := guard.ScanAndRedactSecrets(env.Result, false, 4.5)
+		for _, cv := range mcp2026.InspectServerCacheMetadata(env.Result, len(dlpV) > 0) {
+			cacheIssues = append(cacheIssues, fmt.Sprintf("%s: %s (%s)", cp.method, cv.RuleID, cv.Detail))
+			if cv.RuleID == "MCP-2026-CACHE-001" {
+				hasCriticalCacheLeak = true
+			}
+		}
+	}
+	if len(cacheIssues) > 0 {
+		sev := "HIGH"
+		cwe := "CWE-613"
+		if hasCriticalCacheLeak {
+			sev = "CRITICAL"
+			cwe = "CWE-524"
+		}
+		rep.add(CheckResult{
+			RuleID:      "MCP-CONF-2026-CACHE-001",
+			CWE:         cwe,
+			Severity:    sev,
+			Title:       "SEP-2549 cacheScope and ttlMs Response Hygiene",
+			Status:      StatusFail,
+			Detail:      strings.Join(cacheIssues, "; "),
+			Remediation: "Restrict result.cacheScope to public|private|client|none, keep 0 <= ttlMs <= 86400000, and never mark responses containing secrets with cacheScope='public'.",
+		})
+	} else {
+		rep.add(CheckResult{
+			RuleID:   "MCP-CONF-2026-CACHE-001",
+			CWE:      "CWE-524",
+			Severity: "HIGH",
+			Title:    "SEP-2549 cacheScope and ttlMs Response Hygiene",
+			Status:   StatusPass,
+			Detail:   "no invalid cacheScope/ttlMs or public-cached secret observed on server/discover or tools/list",
+		})
+	}
+
 	return rep, nil
 }
 
