@@ -30,7 +30,7 @@ agenttap demo
 ```
 
 ```text
-agenttap 0.18.0 — offline security simulation (zero network, zero cloud)
+agenttap 0.19.0 — offline security simulation (zero network, zero cloud)
 
 CASE              VECTOR                                                RESULT     RULE              LATENCY
 ------------------------------------------------------------------------------------------------------------
